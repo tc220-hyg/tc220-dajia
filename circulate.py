@@ -7,7 +7,7 @@ import re
 from datetime import datetime, timezone, timedelta
 
 # ===== 請填入您在 Google Apps Script「最新部署」後的網址（必須是 /exec 結尾） =====
-APPS_SCRIPT_URL = "https://script.google.com/macros/s/您的部署ID/exec"
+APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzzofAYsZwvezrOjp2LIJ57vDvNW_ddU8FY2gyNjlEE7LbeErQUbE9COPLtwbrDwg8UZg/exec"
 # ==============================================================================
 
 st.set_page_config(page_title="大甲高中電子巡堂系統", page_icon="🏫", layout="wide")
