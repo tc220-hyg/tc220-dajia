@@ -43,6 +43,9 @@ if "user" not in st.session_state:
     st.session_state.user = None
 if "show_welcome" not in st.session_state:
     st.session_state.show_welcome = False
+if "temp_records" not in st.session_state:
+    # 使用 dict 以「班級名稱」為 key，確保同一個班只會在同一列
+    st.session_state.temp_records = {}
 
 st.title("🏫 臺中市立大甲高級中等學校")
 st.subheader("電子巡堂紀錄系統")
@@ -95,11 +98,10 @@ elif st.session_state.started and st.session_state.user is None:
                     except Exception as e:
                         st.error(f"連線錯誤：{e}")
 
-# 階段 3：巡堂紀錄填報畫面
+# 階段 3：多班級巡堂與暫存送出畫面
 elif st.session_state.user is not None:
     user = st.session_state.user
 
-    # 登入歡迎訊息
     if st.session_state.show_welcome:
         st.toast(f"🎉 歡迎 {user['name']} {user['role']}，辛苦您了！", icon="👋")
         st.session_state.show_welcome = False
@@ -109,18 +111,18 @@ elif st.session_state.user is not None:
     if st.button("登出"):
         st.session_state.user = None
         st.session_state.started = False
+        st.session_state.temp_records = {}
         st.rerun()
 
     st.divider()
 
-    # 1. 節次選擇
+    # 區塊 A：新增 / 更新單一班級巡堂紀錄
+    st.markdown("### 1. 填寫班級巡堂狀況")
     period = st.selectbox(
         "選擇節次",
         ["早自習", "第1節", "第2節", "第3節", "第4節", "午休", "第5節", "第6節", "第7節", "第8節", "放學後"]
     )
 
-    # 2. 篩選班級
-    st.markdown("#### 巡堂場所 / 班級篩選")
     c1, c2 = st.columns(2)
     with c1:
         grade = st.selectbox("年級", [1, 2, 3], format_func=lambda x: f"{x} 年級")
@@ -128,16 +130,15 @@ elif st.session_state.user is not None:
         class_num = st.selectbox("班級", list(range(1, 15)), format_func=lambda x: f"{x} 班")
 
     location = f"{grade}年{class_num}班"
-    st.caption(f"目前選擇場所：**{location}**")
+    if location in st.session_state.temp_records:
+        st.caption(f"目前選擇：**{location}**（⚠️ 已在暫存清單中，重新加入將會覆蓋更新同一列）")
+    else:
+        st.caption(f"目前選擇：**{location}**")
 
-    # 3. 巡堂狀況（互斥單選：選正常不會出現複選與異常紀錄；選異常才展開）
-    st.markdown("#### 巡堂狀況")
-    st.caption("（如需調整下方選項文字大小，可點選左上角 `>>` 展開側邊欄滑桿調整）")
     status_choice = st.radio(
-        "請選擇現場狀況",
+        "巡堂狀況",
         ["✅ 正常無狀況", "⚠️ 有異常狀況"],
-        horizontal=True,
-        label_visibility="collapsed"
+        horizontal=True
     )
 
     is_abnormal = (status_choice == "⚠️ 有異常狀況")
@@ -162,42 +163,68 @@ elif st.session_state.user is not None:
 
         note = st.text_area("會辦處理狀況 / 備註（選填）", placeholder="例如：已提醒任課老師與班長立即改善")
 
-    # 4. 送出表單
-    if st.button("📤 送出並通知", use_container_width=True, type="primary"):
+    if st.button("➕ 加入 / 更新至暫存紀錄", use_container_width=True):
         if is_abnormal and not issues_selected:
             st.warning("選擇「有異常狀況」時，請至少勾選或填寫一項狀況！")
         else:
-            status_text = "有異常狀況" if is_abnormal else "正常無狀況"
-            details_text = "、".join(issues_selected) if is_abnormal else "正常無狀況"
+            is_update = location in st.session_state.temp_records
+            st.session_state.temp_records[location] = {
+                "period": period,
+                "location": location,
+                "status": "有異常狀況" if is_abnormal else "正常無狀況",
+                "details": "、".join(issues_selected) if is_abnormal else "正常無狀況",
+                "note": note if is_abnormal else ""
+            }
+            if is_update:
+                st.toast(f"🔄 已更新 {location} 的巡堂紀錄（合併於同一列）", icon="🔄")
+            else:
+                st.toast(f"✅ 已暫存 {location} 的巡堂紀錄", icon="📝")
+            st.rerun()
 
+    st.divider()
+
+    # 區塊 B：暫存紀錄清單 & 統一送出
+    st.markdown(f"### 2. 本次巡堂暫存清單（共 {len(st.session_state.temp_records)} 班）")
+
+    if not st.session_state.temp_records:
+        st.info("目前尚未暫存任何班級，請在上方選擇班級後點選「加入 / 更新至暫存紀錄」。")
+    else:
+        for loc, rec in list(st.session_state.temp_records.items()):
+            col_info, col_del = st.columns([5, 1])
+            with col_info:
+                badge = "⚠️" if rec["status"] == "有異常狀況" else "✅"
+                st.markdown(f"{badge} **{rec['location']}**（{rec['period']}）｜ {rec['details']}" + (f" ｜ 備註：{rec['note']}" if rec["note"] else ""))
+            with col_del:
+                if st.button("🗑️", key=f"del_{loc}", help=f"移除 {loc}"):
+                    del st.session_state.temp_records[loc]
+                    st.rerun()
+
+        st.markdown("")
+        if st.button("🚀 結束巡堂並一次送出全部紀錄", use_container_width=True, type="primary"):
             payload = {
-                "action": "submit",
+                "action": "submit_batch",
                 "timestamp": now.strftime("%Y-%m-%d %H:%M:%S"),
                 "month": str(now.month),
                 "day": str(now.day),
                 "weekday": weekday_str,
                 "inspector": user["name"],
                 "role": user["role"],
-                "period": period,
-                "location": location,
-                "status": status_text,
-                "details": details_text,
-                "note": note if is_abnormal else ""
+                "records": list(st.session_state.temp_records.values())
             }
-
-            with st.spinner("正在寫入巡堂紀錄表並發送通知..."):
+            with st.spinner("正在寫入試算表、生成彙整檔案並分別通知教學組長與異常班級導師..."):
                 try:
-                    res = requests.post(APPS_SCRIPT_URL, json=payload, timeout=30)
+                    res = requests.post(APPS_SCRIPT_URL, json=payload, timeout=40)
                     if res.status_code != 200 or "application/json" not in res.headers.get("Content-Type", ""):
                         st.error(f"送出異常！狀態碼：{res.status_code}")
                     else:
                         result = res.json()
                         if result.get("status") == "success":
-                            st.success(result.get("message", "送出成功！"))
+                            st.success(result.get("message", "全部送出成功！"))
+                            st.session_state.temp_records = {}  # 送出成功後清空暫存清單
                             if result.get("pdf_url"):
-                                st.markdown(f"### 🖨️ [點此開啟並直接列印巡堂紀錄表 (PDF)]({result['pdf_url']})")
+                                st.markdown(f"### 🖨️ [點此開啟並直接列印彙整巡堂紀錄表 (PDF)]({result['pdf_url']})")
                             if result.get("word_url"):
-                                st.markdown(f"### 📝 [點此下載可編輯 Word 檔 (.docx)]({result['word_url']})")
+                                st.markdown(f"### 📝 [點此下載可編輯彙整 Word 檔 (.docx)]({result['word_url']})")
                         else:
                             st.error(result.get("message", "送出失敗"))
                 except Exception as e:
