@@ -42,6 +42,7 @@ defaults = {
     "admin_pwd_cache": "",
     "show_welcome": False,
     "temp_records": {},
+    "pending_edit": None,
     "last_saved_json": "{}",
     "last_save_time": None,
     "last_save_label": "尚未儲存",
@@ -163,7 +164,6 @@ elif st.session_state.started and st.session_state.user is None:
                             data = res.json()
                             if data.get("status") == "success":
                                 st.session_state.user = data["user"]
-                                # 僅最高權限暫存密碼供後端驗證管理 API
                                 if data["user"].get("is_admin"):
                                     st.session_state.admin_pwd_cache = password
                                 st.session_state.show_welcome = True
@@ -237,7 +237,6 @@ elif st.session_state.user is not None and page_mode == "🛠️ 系統管理後
 
         st.divider()
 
-        # 2. 延遲寄信佇列管理
         pending = admin_data.get("pending_mails", [])
         st.markdown(f"### 2. 待寄信件佇列（目前共 {len(pending)} 封排隊中）")
         if not pending:
@@ -260,7 +259,6 @@ elif st.session_state.user is not None and page_mode == "🛠️ 系統管理後
 
         st.divider()
 
-        # 3. 帳號鎖定與解鎖管理
         locked = admin_data.get("locked_users", [])
         st.markdown("### 3. 帳號錯誤次數與解鎖管理")
         if not locked:
@@ -287,7 +285,6 @@ elif st.session_state.user is not None and page_mode == "🛠️ 系統管理後
 
         st.divider()
 
-        # 4. 最近登入稽核紀錄
         logs = admin_data.get("recent_logs", [])
         st.markdown("### 4. 最近 20 筆登入稽核紀錄")
         if logs:
@@ -301,6 +298,30 @@ elif st.session_state.user is not None and page_mode == "🛠️ 系統管理後
 # 階段 3B：一般巡堂填寫畫面
 elif st.session_state.user is not None:
     user = st.session_state.user
+
+    # 若剛點選了暫存清單的「✏️ 編輯」，在任何元件畫出來之前先寫入表單狀態（避免 StreamlitWidgetAlreadyInstantiatedError）
+    if st.session_state.pending_edit is not None:
+        loc, rec = st.session_state.pending_edit
+        try:
+            g_str, c_str = loc.split("年")
+            st.session_state.form_grade = int(g_str)
+            st.session_state.form_class = int(c_str.replace("班", ""))
+        except Exception:
+            pass
+        st.session_state.form_period = rec["period"] if rec["period"] in PERIOD_OPTIONS else "早自習"
+        if rec["status"] == "有異常狀況":
+            st.session_state.form_status = "⚠️ 有異常狀況"
+            parts = [p.strip() for p in rec["details"].split("、") if p.strip()]
+            st.session_state.form_issues = [p for p in parts if p in ISSUE_OPTIONS]
+            st.session_state.form_other = "、".join([p for p in parts if p not in ISSUE_OPTIONS])
+            st.session_state.form_note = rec.get("note", "")
+        else:
+            st.session_state.form_status = "✅ 正常無狀況"
+            st.session_state.form_issues = []
+            st.session_state.form_other = ""
+            st.session_state.form_note = ""
+        st.session_state.pending_edit = None
+        st.toast(f"已將 {loc} 帶入上方表單，修改後請按「加入 / 更新」", icon="✏️")
 
     if st.session_state.show_welcome:
         if len(st.session_state.temp_records) > 0:
@@ -397,25 +418,7 @@ elif st.session_state.user is not None:
                 st.markdown(f"{badge} **{rec['location']}**（{rec['period']}）｜ {rec['details']}" + (f" ｜ 備註：{rec['note']}" if rec["note"] else ""))
             with col_edit:
                 if st.button("✏️", key=f"edit_{loc}", help=f"編修 {loc}"):
-                    try:
-                        g_str, c_str = loc.split("年")
-                        st.session_state.form_grade = int(g_str)
-                        st.session_state.form_class = int(c_str.replace("班", ""))
-                    except Exception:
-                        pass
-                    st.session_state.form_period = rec["period"] if rec["period"] in PERIOD_OPTIONS else "早自習"
-                    if rec["status"] == "有異常狀況":
-                        st.session_state.form_status = "⚠️ 有異常狀況"
-                        parts = [p.strip() for p in rec["details"].split("、") if p.strip()]
-                        st.session_state.form_issues = [p for p in parts if p in ISSUE_OPTIONS]
-                        st.session_state.form_other = "、".join([p for p in parts if p not in ISSUE_OPTIONS])
-                        st.session_state.form_note = rec.get("note", "")
-                    else:
-                        st.session_state.form_status = "✅ 正常無狀況"
-                        st.session_state.form_issues = []
-                        st.session_state.form_other = ""
-                        st.session_state.form_note = ""
-                    st.toast(f"已將 {loc} 帶入上方表單，修改後請按「加入 / 更新」", icon="✏️")
+                    st.session_state.pending_edit = (loc, rec)
                     st.rerun()
             with col_del:
                 if st.button("🗑️", key=f"del_{loc}", help=f"移除 {loc}"):
