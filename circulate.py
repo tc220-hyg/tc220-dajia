@@ -42,8 +42,50 @@ now = datetime.now(tw_tz)
 weekday_map = {0: "一", 1: "二", 2: "三", 3: "四", 4: "五", 5: "六", 6: "日"}
 weekday_str = weekday_map[now.weekday()]
 
-PERIOD_OPTIONS = ["早自習", "第1節", "第2節", "第3節", "第4節", "午休", "第5節", "第6節", "第7節", "第8節", "放學後"]
+PERIOD_OPTIONS = [
+    "早自習", "第1節", "第2節", "第3節", "第4節",
+    "午休", "下課休息", "第5節", "打掃時間",
+    "第6節", "第7節", "第8節", "放學後"
+]
 ISSUE_OPTIONS = ["窗簾未開", "學生打球", "電燈未關", "電扇未關", "冷氣未關", "門未關"]
+
+def get_default_period(dt):
+    """依據大甲高中當下台灣時間判斷預設節次"""
+    mins = dt.hour * 60 + dt.minute
+    if mins < 8 * 60 + 10:
+        return "早自習"
+    elif 8 * 60 + 10 <= mins < 9 * 60:
+        return "第1節"
+    elif 9 * 60 <= mins < 9 * 60 + 10:
+        return "下課休息"
+    elif 9 * 60 + 10 <= mins < 10 * 60:
+        return "第2節"
+    elif 10 * 60 <= mins < 10 * 60 + 10:
+        return "下課休息"
+    elif 10 * 60 + 10 <= mins < 11 * 60:
+        return "第3節"
+    elif 11 * 60 <= mins < 11 * 60 + 10:
+        return "下課休息"
+    elif 11 * 60 + 10 <= mins < 12 * 60:
+        return "第4節"
+    elif 12 * 60 <= mins < 13 * 60 + 5:
+        return "午休"
+    elif 13 * 60 + 5 <= mins < 13 * 60 + 55:
+        return "第5節"
+    elif 13 * 60 + 55 <= mins < 14 * 60 + 10:
+        return "打掃時間"
+    elif 14 * 60 + 10 <= mins < 15 * 60:
+        return "第6節"
+    elif 15 * 60 <= mins < 15 * 60 + 10:
+        return "下課休息"
+    elif 15 * 60 + 10 <= mins < 16 * 60:
+        return "第7節"
+    elif 16 * 60 <= mins < 16 * 60 + 10:
+        return "下課休息"
+    elif 16 * 60 + 10 <= mins < 17 * 60:
+        return "第8節"
+    else:
+        return "放學後"
 
 defaults = {
     "started": False,
@@ -54,10 +96,11 @@ defaults = {
     "temp_records": {},
     "pending_edit": None,
     "reset_form_after_add": False,
+    "period_initialized": False,
     "last_saved_json": "{}",
     "last_save_time": None,
     "last_save_label": "尚未儲存",
-    "form_period": "早自習",
+    "form_period": get_default_period(now),
     "form_grade": 1,
     "form_class": 1,
     "form_status": "✅ 正常無狀況",
@@ -239,7 +282,7 @@ if not st.session_state.started and st.session_state.user is None:
         st.rerun()
     st.markdown('</div>', unsafe_allow_html=True)
 
-# 階段 2：登入畫面（已移除 IP／裝置提示文字）
+# 階段 2：登入畫面
 elif st.session_state.started and st.session_state.user is None:
     st.markdown("### 主管登入")
     with st.form("login_form"):
@@ -273,7 +316,7 @@ elif st.session_state.started and st.session_state.user is None:
                             "password": password,
                             "ip": client_ip,
                             "device": device_info,
-                            "login_time": now.strftime("%Y-%m-%d %H:%M:%S")
+                            "login_time": datetime.now(tw_tz).strftime("%Y-%m-%d %H:%M:%S")
                         }, timeout=20)
                         if res.status_code != 200 or "application/json" not in res.headers.get("Content-Type", ""):
                             st.error(f"連線異常！HTTP 狀態碼：{res.status_code}")
@@ -285,6 +328,7 @@ elif st.session_state.started and st.session_state.user is None:
                                     st.session_state.admin_pwd_cache = password
                                 st.session_state.show_welcome = True
                                 st.session_state.patrol_step = "fill"
+                                st.session_state.period_initialized = False
                                 saved_draft = data.get("draft", {})
                                 if isinstance(saved_draft, dict) and len(saved_draft) > 0:
                                     st.session_state.temp_records = saved_draft
@@ -410,6 +454,63 @@ elif st.session_state.user is not None and page_mode == "🛠️ 系統管理後
         else:
             st.info("尚無登入紀錄。")
 
+        st.divider()
+
+        # 5. 發送訊息給導師（支援單選／複選／全選）
+        st.markdown("### 5. 發送訊息給導師（單選／複選）")
+        with st.spinner("讀取導師清單..."):
+            try:
+                t_res = requests.post(APPS_SCRIPT_URL, json={
+                    "action": "admin_get_teachers",
+                    "admin_username": user["username"],
+                    "admin_password": st.session_state.admin_pwd_cache
+                }, timeout=20).json()
+            except Exception as e:
+                t_res = {"status": "error", "message": str(e)}
+
+        if t_res.get("status") == "success":
+            teachers = t_res.get("teachers", [])
+            t_options = {f"{t['class_name']} - {t['name']}": t["class_name"] for t in teachers}
+
+            send_mode = st.radio("選擇寄送對象模式", ["單選一位導師", "複選多位導師", "全校所有導師"], horizontal=True)
+            selected_classes = []
+
+            if send_mode == "單選一位導師":
+                chosen = st.selectbox("請選擇導師", list(t_options.keys()))
+                if chosen:
+                    selected_classes = [t_options[chosen]]
+            elif send_mode == "複選多位導師":
+                chosen_list = st.multiselect("請勾選多位導師", list(t_options.keys()))
+                selected_classes = [t_options[c] for c in chosen_list]
+            else:
+                selected_classes = list(t_options.values())
+                st.info(f"將寄送給全校共 **{len(selected_classes)}** 位導師。")
+
+            msg_subject = st.text_input("信件主旨", placeholder="例如：【教務處通知】今日巡堂補充說明")
+            msg_body = st.text_area("信件內容（系統會自動加上「○○○ 導師 您好：」稱謂）", height=150)
+
+            if st.button("📨 立即發送訊息給導師", type="primary", use_container_width=True):
+                if not selected_classes:
+                    st.warning("請至少選擇一位導師！")
+                elif not msg_subject.strip() or not msg_body.strip():
+                    st.warning("請填寫信件主旨與內容！")
+                else:
+                    with st.spinner("正在發送信件..."):
+                        s_res = requests.post(APPS_SCRIPT_URL, json={
+                            "action": "admin_send_teacher_message",
+                            "admin_username": user["username"],
+                            "admin_password": st.session_state.admin_pwd_cache,
+                            "target_classes": selected_classes,
+                            "subject": msg_subject.strip(),
+                            "message_body": msg_body.strip()
+                        }, timeout=30).json()
+                        if s_res.get("status") == "success":
+                            st.success(s_res.get("message"))
+                        else:
+                            st.error(s_res.get("message"))
+        else:
+            st.error(t_res.get("message", "無法讀取導師清單"))
+
     elif admin_data:
         st.error(admin_data.get("message", "載入失敗"))
 
@@ -436,7 +537,7 @@ elif st.session_state.user is not None:
             st.session_state.form_class = int(c_str.replace("班", ""))
         except Exception:
             pass
-        st.session_state.form_period = rec["period"] if rec["period"] in PERIOD_OPTIONS else "早自習"
+        st.session_state.form_period = rec["period"] if rec["period"] in PERIOD_OPTIONS else get_default_period(datetime.now(tw_tz))
         if rec["status"] == "有異常狀況":
             st.session_state.form_status = "⚠️ 有異常狀況"
             parts = [p.strip() for p in rec["details"].split("、") if p.strip()]
@@ -477,6 +578,7 @@ elif st.session_state.user is not None:
             st.session_state.started = False
             st.session_state.temp_records = {}
             st.session_state.patrol_step = "fill"
+            st.session_state.period_initialized = False
             st.rerun()
     with col_top2:
         st.caption(f"☁️ 雲端草稿自動儲存：**{st.session_state.last_save_label}**")
@@ -505,10 +607,22 @@ elif st.session_state.user is not None:
     # 排序後的暫存清單（依年級、班級數值排序）
     sorted_items = sorted(st.session_state.temp_records.items(), key=lambda x: class_sort_key(x[0]))
 
-    # ---------- 頁面 1：巡堂填寫（含目前填寫狀況預覽） ----------
+    # ---------- 頁面 1：巡堂填寫（依作息自動帶入節次＋警訊＋預覽） ----------
     if st.session_state.patrol_step == "fill":
         st.markdown("### 填寫 / 編修班級巡堂狀況")
+        current_now = datetime.now(tw_tz)
+        expected_period = get_default_period(current_now)
+
+        if not st.session_state.period_initialized:
+            st.session_state.form_period = expected_period
+            st.session_state.period_initialized = True
+
         period = st.selectbox("選擇節次", PERIOD_OPTIONS, key="form_period")
+        if period != expected_period:
+            st.warning(
+                f"⚠️ **時段警訊**：目前時間為 **{current_now.strftime('%H:%M')}**，"
+                f"依作息表應為「**{expected_period}**」。您目前選擇的是「**{period}**」，請確認是否無誤！"
+            )
 
         c1, c2 = st.columns(2)
         with c1:
@@ -558,7 +672,6 @@ elif st.session_state.user is not None:
                     "note": note if is_abnormal else ""
                 }
                 auto_save_draft_if_needed(force=True)
-                # 設定旗標：下一次 rerun 渲染元件前自動清空欄位
                 st.session_state.reset_form_after_add = True
                 if is_update:
                     st.toast(f"已更新 {location} 的巡堂紀錄", icon="🔄")
@@ -566,7 +679,7 @@ elif st.session_state.user is not None:
                     st.toast(f"已暫存 {location}（目前共 {len(st.session_state.temp_records)} 班）", icon="✅")
                 st.rerun()
 
-        # 在填寫頁面下方直接顯示「目前填寫狀況」預覽（依年級班級排序）
+        # 填寫頁面即時預覽目前填寫狀況（依年級班級排序）
         st.divider()
         st.markdown(f"### 📊 目前填寫狀況預覽（已暫存 {len(sorted_items)} 班）")
         if not sorted_items:
@@ -603,15 +716,15 @@ elif st.session_state.user is not None:
             confirm_send = st.checkbox("我已巡堂完畢，確認以上紀錄皆無誤，準備正式送出")
 
             if st.button("🚀 結束巡堂並一次送出全部紀錄", use_container_width=True, type="primary", disabled=not confirm_send):
-                # 送出時也依照年級班級排序
                 ordered_records = [rec for _, rec in sorted_items]
+                submit_now = datetime.now(tw_tz)
                 payload = {
                     "action": "submit_batch",
                     "username": user["username"],
-                    "timestamp": datetime.now(tw_tz).strftime("%Y-%m-%d %H:%M:%S"),
-                    "month": str(now.month),
-                    "day": str(now.day),
-                    "weekday": weekday_str,
+                    "timestamp": submit_now.strftime("%Y-%m-%d %H:%M:%S"),
+                    "month": str(submit_now.month),
+                    "day": str(submit_now.day),
+                    "weekday": weekday_map[submit_now.weekday()],
                     "inspector": user["name"],
                     "role": user["role"],
                     "records": ordered_records
