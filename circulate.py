@@ -10,10 +10,67 @@ APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzzofAYsZwvezrOjp2LIJ
 
 st.set_page_config(page_title="大甲高中電子巡堂系統", page_icon="🏫", layout="centered")
 
-# 側邊欄：字體大小自行調整
+def format_friendly_error(raw_msg):
+    msg = str(raw_msg)
+    if "UrlFetchApp" in msg or "external_request" in msg:
+        return (
+            "⚠️ **後端版本過舊或權限未更新**：\n"
+            "目前 `circulate.py` 呼叫的網址還在執行舊版包含 `UrlFetchApp` 的程式碼！\n"
+            "👉 請確認 Apps Script 已重新「部署 → 管理部署作業 → 編輯 → **建立新版本** → 部署」。"
+        )
+    elif "OUTPUT_FOLDER_ID" in msg or "folder" in msg.lower():
+        return "⚠️ **找不到雲端硬碟資料夾**：請檢查 Apps Script 最上方的 `OUTPUT_FOLDER_ID`。"
+    elif "MailApp" in msg or "send_mail" in msg:
+        return "⚠️ **寄信權限或額度問題**：請確認教學組長或導師信箱格式正確。"
+    elif "Users" in msg:
+        return "⚠️ **找不到 Users 工作表**：請確認試算表分頁名稱。"
+    elif "Logs" in msg:
+        return "⚠️ **找不到 Logs 工作表**：請確認試算表分頁名稱。"
+    return f"⚠️ **系統訊息**：{msg}"
+
+tw_tz = timezone(timedelta(hours=8))
+now = datetime.now(tw_tz)
+weekday_map = {0: "一", 1: "二", 2: "三", 3: "四", 4: "五", 5: "六", 6: "日"}
+weekday_str = weekday_map[now.weekday()]
+
+PERIOD_OPTIONS = ["早自習", "第1節", "第2節", "第3節", "第4節", "午休", "第5節", "第6節", "第7節", "第8節", "放學後"]
+ISSUE_OPTIONS = ["窗簾未開", "學生打球", "電燈未關", "電扇未關", "冷氣未關", "門未關"]
+
+defaults = {
+    "started": False,
+    "user": None,
+    "admin_pwd_cache": "",
+    "show_welcome": False,
+    "temp_records": {},
+    "last_saved_json": "{}",
+    "last_save_time": None,
+    "last_save_label": "尚未儲存",
+    "form_period": "早自習",
+    "form_grade": 1,
+    "form_class": 1,
+    "form_status": "✅ 正常無狀況",
+    "form_issues": [],
+    "form_other": "",
+    "form_note": "",
+}
+for k, v in defaults.items():
+    if k not in st.session_state:
+        st.session_state[k] = v
+
+# 側邊欄設定與功能切換
 with st.sidebar:
     st.header("⚙️ 介面設定")
     status_font_size = st.slider("「巡堂狀況」文字大小 (px)", min_value=16, max_value=32, value=22, step=2)
+
+    page_mode = "📝 電子巡堂填寫"
+    if st.session_state.user and st.session_state.user.get("is_admin"):
+        st.divider()
+        st.markdown("### 👑 最高權限選單")
+        page_mode = st.radio(
+            "切換頁面",
+            ["📝 電子巡堂填寫", "🛠️ 系統管理後台"],
+            label_visibility="collapsed"
+        )
 
 st.markdown(f"""
 <style>
@@ -31,56 +88,6 @@ div[data-testid="stRadio"] input {{
 </style>
 """, unsafe_allow_html=True)
 
-# 友善的中文錯誤翻譯機
-def format_friendly_error(raw_msg):
-    msg = str(raw_msg)
-    if "UrlFetchApp" in msg or "external_request" in msg:
-        return (
-            "⚠️ **後端版本過舊或權限未更新**：\n"
-            "目前 `circulate.py` 呼叫的網址還在執行舊版包含 `UrlFetchApp` 的程式碼！\n"
-            "👉 請確認 Apps Script 已重新「部署 → 管理部署作業 → 編輯 → **建立新版本** → 部署」，並確認 `circulate.py` 第 7 行貼的是最新的 `/exec` 網址。"
-        )
-    elif "OUTPUT_FOLDER_ID" in msg or "folder" in msg.lower():
-        return "⚠️ **找不到雲端硬碟資料夾**：請檢查 Apps Script 最上方的 `OUTPUT_FOLDER_ID` 是否正確，且不要包含 `?usp=sharing`。"
-    elif "MailApp" in msg or "send_mail" in msg:
-        return "⚠️ **寄信權限或額度問題**：請確認 `LEADER_EMAIL` 或 `Teachers` 工作表中的導師信箱格式正確。"
-    elif "Users" in msg:
-        return "⚠️ **找不到 Users 工作表**：請確認 Google 試算表中有命名為 `Users` 的分頁。"
-    elif "Logs" in msg:
-        return "⚠️ **找不到 Logs 工作表**：請確認 Google 試算表中有命名為 `Logs` 的分頁。"
-    return f"⚠️ **系統訊息**：{msg}"
-
-tw_tz = timezone(timedelta(hours=8))
-now = datetime.now(tw_tz)
-weekday_map = {0: "一", 1: "二", 2: "三", 3: "四", 4: "五", 5: "六", 6: "日"}
-weekday_str = weekday_map[now.weekday()]
-
-PERIOD_OPTIONS = ["早自習", "第1節", "第2節", "第3節", "第4節", "午休", "第5節", "第6節", "第7節", "第8節", "放學後"]
-ISSUE_OPTIONS = ["窗簾未開", "學生打球", "電燈未關", "電扇未關", "冷氣未關", "門未關"]
-
-# 初始化 Session State
-defaults = {
-    "started": False,
-    "user": None,
-    "show_welcome": False,
-    "temp_records": {},
-    "last_saved_json": "{}",
-    "last_save_time": None,
-    "last_save_label": "尚未儲存",
-    # 表單控制欄位（方便點擊「編輯」時自動帶入）
-    "form_period": "早自習",
-    "form_grade": 1,
-    "form_class": 1,
-    "form_status": "✅ 正常無狀況",
-    "form_issues": [],
-    "form_other": "",
-    "form_note": "",
-}
-for k, v in defaults.items():
-    if k not in st.session_state:
-        st.session_state[k] = v
-
-# 雲端自動儲存函式（每 5 秒檢查一次，有變動才寫入，節省流量）
 def auto_save_draft_if_needed(force=False):
     if st.session_state.user is None:
         return
@@ -101,7 +108,7 @@ def auto_save_draft_if_needed(force=False):
                     st.session_state.last_save_time = now_ts
                     st.session_state.last_save_label = datetime.now(tw_tz).strftime("%H:%M:%S")
         except Exception:
-            pass  # 背景自動存檔若暫時網路波動則不跳錯誤干擾操作
+            pass
 
 st.title("🏫 臺中市立大甲高級中等學校")
 st.subheader("電子巡堂紀錄系統")
@@ -156,8 +163,10 @@ elif st.session_state.started and st.session_state.user is None:
                             data = res.json()
                             if data.get("status") == "success":
                                 st.session_state.user = data["user"]
+                                # 僅最高權限暫存密碼供後端驗證管理 API
+                                if data["user"].get("is_admin"):
+                                    st.session_state.admin_pwd_cache = password
                                 st.session_state.show_welcome = True
-                                # 自動帶回雲端上次未送出的暫存紀錄
                                 saved_draft = data.get("draft", {})
                                 if isinstance(saved_draft, dict) and len(saved_draft) > 0:
                                     st.session_state.temp_records = saved_draft
@@ -169,7 +178,127 @@ elif st.session_state.started and st.session_state.user is None:
                     except Exception as e:
                         st.error(format_friendly_error(e))
 
-# 階段 3：多班級巡堂、編輯、自動存檔與送出畫面
+# 階段 3A：最高權限管理後台
+elif st.session_state.user is not None and page_mode == "🛠️ 系統管理後台":
+    user = st.session_state.user
+    st.success(f"👑 **最高管理者：{user['name']}**（{user['role']}）｜ 系統管理後台")
+
+    if st.button("🔄 重新整理後台資料"):
+        st.rerun()
+
+    with st.spinner("載入系統設定與監控資料中..."):
+        try:
+            res = requests.post(APPS_SCRIPT_URL, json={
+                "action": "admin_get_data",
+                "admin_username": user["username"],
+                "admin_password": st.session_state.admin_pwd_cache
+            }, timeout=20)
+            admin_data = res.json()
+        except Exception as e:
+            st.error(format_friendly_error(e))
+            admin_data = None
+
+    if admin_data and admin_data.get("status") == "success":
+        s = admin_data["settings"]
+
+        st.markdown("### 1. 寄信與通知核心設定")
+        with st.form("admin_settings_form"):
+            random_delay = st.toggle("啟用導師信件隨機延遲寄送（關閉則立即寄出）", value=s.get("random_delay_enabled", True))
+            col_d1, col_d2 = st.columns(2)
+            with col_d1:
+                min_min = st.number_input("延遲最小分鐘數", min_value=0, max_value=120, value=int(s.get("delay_min_minutes", 0)))
+            with col_d2:
+                max_min = st.number_input("延遲最大分鐘數", min_value=0, max_value=180, value=int(s.get("delay_max_minutes", 30)))
+
+            send_thanks = st.toggle("正常無狀況班級也寄送「巡堂感謝信」給導師", value=s.get("send_normal_thanks", True))
+            leader_mail = st.text_input("教學組長收件信箱", value=s.get("leader_email", ""))
+
+            if st.form_submit_button("💾 儲存並套用設定", type="primary", use_container_width=True):
+                if min_min > max_min:
+                    st.warning("最小分鐘數不可大於最大分鐘數！")
+                else:
+                    upd_res = requests.post(APPS_SCRIPT_URL, json={
+                        "action": "admin_update_settings",
+                        "admin_username": user["username"],
+                        "admin_password": st.session_state.admin_pwd_cache,
+                        "settings": {
+                            "random_delay_enabled": random_delay,
+                            "delay_min_minutes": min_min,
+                            "delay_max_minutes": max_min,
+                            "send_normal_thanks": send_thanks,
+                            "leader_email": leader_mail
+                        }
+                    }, timeout=20).json()
+                    if upd_res.get("status") == "success":
+                        st.success(upd_res.get("message"))
+                        st.rerun()
+                    else:
+                        st.error(upd_res.get("message"))
+
+        st.divider()
+
+        # 2. 延遲寄信佇列管理
+        pending = admin_data.get("pending_mails", [])
+        st.markdown(f"### 2. 待寄信件佇列（目前共 {len(pending)} 封排隊中）")
+        if not pending:
+            st.info("目前沒有排隊等待中的信件。")
+        else:
+            for pm in pending:
+                st.write(f"• **{pm['to']}** ｜ {pm['subject']}（預計：`{pm['scheduled_time']}`）")
+            if st.button("⚡ 立即寄出全部待寄信件（不等延遲時間）", type="primary"):
+                with st.spinner("正在強制寄出佇列中所有信件..."):
+                    fl_res = requests.post(APPS_SCRIPT_URL, json={
+                        "action": "admin_flush_queue",
+                        "admin_username": user["username"],
+                        "admin_password": st.session_state.admin_pwd_cache
+                    }, timeout=30).json()
+                    if fl_res.get("status") == "success":
+                        st.success(fl_res.get("message"))
+                        st.rerun()
+                    else:
+                        st.error(fl_res.get("message"))
+
+        st.divider()
+
+        # 3. 帳號鎖定與解鎖管理
+        locked = admin_data.get("locked_users", [])
+        st.markdown("### 3. 帳號錯誤次數與解鎖管理")
+        if not locked:
+            st.info("目前沒有任何被鎖定或登入錯誤紀錄的帳號。")
+        else:
+            for lu in locked:
+                col_u1, col_u2 = st.columns([4, 1])
+                with col_u1:
+                    status_txt = f"🔒 鎖定中（剩約 {lu['remain_min']} 分）" if lu["is_locked"] else "⚠️ 有錯誤紀錄"
+                    st.write(f"帳號：**{lu['username']}** ｜ 累計錯誤 {lu['fail_count']} 次 ｜ {status_txt}")
+                with col_u2:
+                    if st.button("解鎖", key=f"unlock_{lu['username']}"):
+                        ul_res = requests.post(APPS_SCRIPT_URL, json={
+                            "action": "admin_unlock_user",
+                            "admin_username": user["username"],
+                            "admin_password": st.session_state.admin_pwd_cache,
+                            "target_username": lu["username"]
+                        }, timeout=20).json()
+                        if ul_res.get("status") == "success":
+                            st.success(ul_res.get("message"))
+                            st.rerun()
+                        else:
+                            st.error(ul_res.get("message"))
+
+        st.divider()
+
+        # 4. 最近登入稽核紀錄
+        logs = admin_data.get("recent_logs", [])
+        st.markdown("### 4. 最近 20 筆登入稽核紀錄")
+        if logs:
+            st.dataframe(logs, use_container_width=True)
+        else:
+            st.info("尚無登入紀錄。")
+
+    elif admin_data:
+        st.error(admin_data.get("message", "載入失敗"))
+
+# 階段 3B：一般巡堂填寫畫面
 elif st.session_state.user is not None:
     user = st.session_state.user
 
@@ -180,7 +309,6 @@ elif st.session_state.user is not None:
             st.toast(f"🎉 歡迎 {user['name']} {user['role']}，辛苦您了！", icon="👋")
         st.session_state.show_welcome = False
 
-    # 執行 5 秒自動存檔檢查
     auto_save_draft_if_needed()
 
     st.success(f"👋 歡迎 **{user['name']}**（{user['role']}）辛苦了！ | 報表時間：{now.strftime('%m/%d %H:%M')} (星期{weekday_str})")
@@ -190,6 +318,7 @@ elif st.session_state.user is not None:
         if st.button("登出"):
             auto_save_draft_if_needed(force=True)
             st.session_state.user = None
+            st.session_state.admin_pwd_cache = ""
             st.session_state.started = False
             st.session_state.temp_records = {}
             st.rerun()
@@ -198,7 +327,6 @@ elif st.session_state.user is not None:
 
     st.divider()
 
-    # 區塊 A：新增 / 編修單一班級巡堂紀錄
     st.markdown("### 1. 填寫 / 編修班級巡堂狀況")
     period = st.selectbox("選擇節次", PERIOD_OPTIONS, key="form_period")
 
@@ -248,7 +376,6 @@ elif st.session_state.user is not None:
                 "details": "、".join(issues_selected) if is_abnormal else "正常無狀況",
                 "note": note if is_abnormal else ""
             }
-            # 立即同步一次雲端草稿
             auto_save_draft_if_needed(force=True)
             if is_update:
                 st.toast(f"🔄 已更新 {location} 的巡堂紀錄（合併於同一列）", icon="🔄")
@@ -258,7 +385,6 @@ elif st.session_state.user is not None:
 
     st.divider()
 
-    # 區塊 B：暫存紀錄清單（支援編輯 / 刪除） & 統一送出
     st.markdown(f"### 2. 本次巡堂暫存清單（共 {len(st.session_state.temp_records)} 班）")
 
     if not st.session_state.temp_records:
@@ -271,7 +397,6 @@ elif st.session_state.user is not None:
                 st.markdown(f"{badge} **{rec['location']}**（{rec['period']}）｜ {rec['details']}" + (f" ｜ 備註：{rec['note']}" if rec["note"] else ""))
             with col_edit:
                 if st.button("✏️", key=f"edit_{loc}", help=f"編修 {loc}"):
-                    # 解析班級年級與班號並帶回表單
                     try:
                         g_str, c_str = loc.split("年")
                         st.session_state.form_grade = int(g_str)
@@ -311,7 +436,7 @@ elif st.session_state.user is not None:
                 "role": user["role"],
                 "records": list(st.session_state.temp_records.values())
             }
-            with st.spinner("正在寫入試算表、生成彙整檔案並通知教學組長與異常班級導師..."):
+            with st.spinner("正在寫入試算表、生成彙整檔案並安排導師通知..."):
                 try:
                     res = requests.post(APPS_SCRIPT_URL, json=payload, timeout=40)
                     if res.status_code != 200 or "application/json" not in res.headers.get("Content-Type", ""):
@@ -319,7 +444,9 @@ elif st.session_state.user is not None:
                     else:
                         result = res.json()
                         if result.get("status") == "success":
-                            st.success(result.get("message", "全部送出成功！"))
+                            st.balloons()
+                            st.toast(f"💐 感謝 {user['name']} {user['role']} 辛苦巡堂！", icon="🎉")
+                            st.success(result.get("message", "全部送出成功！感謝您辛苦巡堂！"))
                             st.session_state.temp_records = {}
                             st.session_state.last_saved_json = "{}"
                             st.session_state.last_save_label = "已送出並清空"
