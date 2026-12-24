@@ -1,14 +1,16 @@
 import streamlit as st
+import streamlit.components.v1 as components
 import requests
 import time
 import json
+import re
 from datetime import datetime, timezone, timedelta
 
 # ===== 請填入您在 Google Apps Script「最新部署」後的網址（必須是 /exec 結尾） =====
-APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzzofAYsZwvezrOjp2LIJ57vDvNW_ddU8FY2gyNjlEE7LbeErQUbE9COPLtwbrDwg8UZg/exec"
+APPS_SCRIPT_URL = "https://script.google.com/macros/s/您的部署ID/exec"
 # ==============================================================================
 
-st.set_page_config(page_title="大甲高中電子巡堂系統", page_icon="🏫", layout="centered")
+st.set_page_config(page_title="大甲高中電子巡堂系統", page_icon="🏫", layout="wide")
 
 def format_friendly_error(raw_msg):
     msg = str(raw_msg)
@@ -28,6 +30,13 @@ def format_friendly_error(raw_msg):
         return "⚠️ **找不到 Logs 工作表**：請確認試算表分頁名稱。"
     return f"⚠️ **系統訊息**：{msg}"
 
+def class_sort_key(loc):
+    """依年級與班級進行數值排序，例如 1年1班 < 1年2班 < 1年10班 < 2年1班"""
+    m = re.match(r"(\d+)年(\d+)班", str(loc))
+    if m:
+        return (int(m.group(1)), int(m.group(2)))
+    return (999, 999)
+
 tw_tz = timezone(timedelta(hours=8))
 now = datetime.now(tw_tz)
 weekday_map = {0: "一", 1: "二", 2: "三", 3: "四", 4: "五", 5: "六", 6: "日"}
@@ -41,9 +50,10 @@ defaults = {
     "user": None,
     "admin_pwd_cache": "",
     "show_welcome": False,
-    "patrol_step": "fill",  # "fill" = 巡堂填寫, "review" = 確認送出
+    "patrol_step": "fill",
     "temp_records": {},
     "pending_edit": None,
+    "reset_form_after_add": False,
     "last_saved_json": "{}",
     "last_save_time": None,
     "last_save_label": "尚未儲存",
@@ -73,10 +83,31 @@ with st.sidebar:
             ["📝 電子巡堂作業", "🛠️ 系統管理後台"],
             label_visibility="collapsed"
         )
+    st.divider()
+    st.caption("創作者：余鼎元 丨 AI輔助生成")
 
-# 注入老花友善全域放大 CSS
+# 注入寬版 + 單行標題 + 老花友善全域放大 CSS
 st.markdown(f"""
 <style>
+.block-container {{
+    max-width: 1120px !important;
+    padding-top: 2rem !important;
+    padding-left: 2rem !important;
+    padding-right: 2rem !important;
+}}
+.school-title {{
+    font-size: clamp(26px, 3.6vw, 44px) !important;
+    font-weight: 900 !important;
+    white-space: nowrap !important;
+    margin: 0 0 6px 0 !important;
+    line-height: 1.25 !important;
+}}
+.school-subtitle {{
+    font-size: clamp(20px, 2.2vw, 28px) !important;
+    font-weight: 700 !important;
+    color: #4a5568 !important;
+    margin: 0 0 18px 0 !important;
+}}
 html, body, p, li, div[data-testid="stMarkdownContainer"] p {{
     font-size: {base_font_size}px !important;
     line-height: 1.6 !important;
@@ -106,32 +137,19 @@ div[data-testid="stRadio"] input {{
 .stTextInput input, .stTextArea textarea {{
     font-size: {base_font_size}px !important;
 }}
-.hero-clock {{
-    text-align: center;
-    background: #eef4ff;
-    border: 3px solid #2b6cb0;
-    border-radius: 20px;
-    padding: 32px 16px;
-    margin: 24px 0;
-}}
-.hero-date {{
-    font-size: 28px !important;
-    color: #2c5282;
-    font-weight: 700;
-    margin-bottom: 8px;
-}}
-.hero-time {{
-    font-size: 64px !important;
-    color: #1a365d;
-    font-weight: 900;
-    letter-spacing: 3px;
-    line-height: 1.1;
-}}
 .start-btn button {{
     font-size: 36px !important;
     padding: 1.3rem 1.5rem !important;
     border-radius: 18px !important;
     font-weight: 900 !important;
+}}
+.footer-credit {{
+    text-align: center;
+    color: #718096;
+    font-size: 16px !important;
+    margin-top: 36px;
+    padding-top: 14px;
+    border-top: 1px solid #e2e8f0;
 }}
 </style>
 """, unsafe_allow_html=True)
@@ -158,17 +176,62 @@ def auto_save_draft_if_needed(force=False):
         except Exception:
             pass
 
-st.title("🏫 臺中市立大甲高級中等學校")
-st.subheader("電子巡堂紀錄系統")
-
-# 階段 1：首頁（超大時間 + 超大開始巡堂按鈕）
-if not st.session_state.started and st.session_state.user is None:
-    st.markdown(f"""
-    <div class="hero-clock">
-        <div class="hero-date">{now.strftime('%Y 年 %m 月 %d 日')}（星期{weekday_str}）</div>
-        <div class="hero-time">{now.strftime('%H:%M')}</div>
+def render_live_hero_clock():
+    """首頁超大即時跳動時鐘（台灣時間 UTC+8）"""
+    components.html("""
+    <div style="text-align:center; background:#eef4ff; border:3px solid #2b6cb0; border-radius:20px; padding:32px 16px; margin:8px 0; font-family: -apple-system, BlinkMacSystemFont, 'Microsoft JhengHei', sans-serif;">
+        <div id="live-date" style="font-size:28px; color:#2c5282; font-weight:700; margin-bottom:10px;">載入中...</div>
+        <div id="live-time" style="font-size:68px; color:#1a365d; font-weight:900; letter-spacing:3px; line-height:1.1;">--:--:--</div>
     </div>
-    """, unsafe_allow_html=True)
+    <script>
+      function updateClock() {
+        const now = new Date();
+        const tw = new Date(now.toLocaleString("en-US", { timeZone: "Asia/Taipei" }));
+        const y = tw.getFullYear();
+        const m = String(tw.getMonth() + 1).padStart(2, '0');
+        const d = String(tw.getDate()).padStart(2, '0');
+        const wk = ['日','一','二','三','四','五','六'][tw.getDay()];
+        const hh = String(tw.getHours()).padStart(2, '0');
+        const mm = String(tw.getMinutes()).padStart(2, '0');
+        const ss = String(tw.getSeconds()).padStart(2, '0');
+        document.getElementById('live-date').innerText = `${y} 年 ${m} 月 ${d} 日（星期${wk}）`;
+        document.getElementById('live-time').innerText = `${hh}:${mm}:${ss}`;
+      }
+      updateClock();
+      setInterval(updateClock, 1000);
+    </script>
+    """, height=195)
+
+def render_live_inline_banner(name, role):
+    """登入後頂部即時跳動時間歡迎橫幅（台灣時間 UTC+8）"""
+    components.html(f"""
+    <div style="background:#d4edda; color:#155724; border:1px solid #c3e6cb; border-radius:10px; padding:14px 18px; font-size:22px; font-weight:700; font-family: -apple-system, BlinkMacSystemFont, 'Microsoft JhengHei', sans-serif;">
+        👋 {name}（{role}）辛苦了！ ｜ <span id="inline-clock">--/-- --:--:-- (星期-)</span>
+    </div>
+    <script>
+      function updateInlineClock() {{
+        const now = new Date();
+        const tw = new Date(now.toLocaleString("en-US", {{ timeZone: "Asia/Taipei" }}));
+        const m = String(tw.getMonth() + 1).padStart(2, '0');
+        const d = String(tw.getDate()).padStart(2, '0');
+        const wk = ['日','一','二','三','四','五','六'][tw.getDay()];
+        const hh = String(tw.getHours()).padStart(2, '0');
+        const mm = String(tw.getMinutes()).padStart(2, '0');
+        const ss = String(tw.getSeconds()).padStart(2, '0');
+        document.getElementById('inline-clock').innerText = `${{m}}/${{d}} ${{hh}}:${{mm}}:${{ss}} (星期${{wk}})`;
+      }}
+      updateInlineClock();
+      setInterval(updateInlineClock, 1000);
+    </script>
+    """, height=68)
+
+# 單行不換行主標題
+st.markdown('<div class="school-title">🏫 臺中市立大甲高級中等學校</div>', unsafe_allow_html=True)
+st.markdown('<div class="school-subtitle">電子巡堂紀錄系統</div>', unsafe_allow_html=True)
+
+# 階段 1：首頁（超大即時時間 + 超大開始巡堂按鈕）
+if not st.session_state.started and st.session_state.user is None:
+    render_live_hero_clock()
 
     st.markdown('<div class="start-btn">', unsafe_allow_html=True)
     if st.button("🚀 開始巡堂", use_container_width=True, type="primary"):
@@ -176,10 +239,9 @@ if not st.session_state.started and st.session_state.user is None:
         st.rerun()
     st.markdown('</div>', unsafe_allow_html=True)
 
-# 階段 2：登入畫面
+# 階段 2：登入畫面（已移除 IP／裝置提示文字）
 elif st.session_state.started and st.session_state.user is None:
     st.markdown("### 主管登入")
-    st.caption("連續錯誤 3 次鎖定 5 分鐘。系統將記錄登入時間、IP 位址與裝置資訊。")
     with st.form("login_form"):
         username = st.text_input("帳號")
         password = st.text_input("密碼", type="password")
@@ -351,11 +413,21 @@ elif st.session_state.user is not None and page_mode == "🛠️ 系統管理後
     elif admin_data:
         st.error(admin_data.get("message", "載入失敗"))
 
-# 階段 3B：一般巡堂作業（分開「填寫」與「送出」兩大步驟防誤觸）
+# 階段 3B：一般巡堂作業（分開「填寫」與「送出」兩大步驟）
 elif st.session_state.user is not None:
     user = st.session_state.user
 
-    # 在元件渲染前預先載入要編修的班級資料
+    # 1. 若剛按下「加入 / 更新」，在元件渲染前清空異常欄位
+    if st.session_state.reset_form_after_add:
+        st.session_state.form_status = "✅ 正常無狀況"
+        st.session_state.form_issues = []
+        st.session_state.form_other = ""
+        st.session_state.form_note = ""
+        for issue in ISSUE_OPTIONS:
+            st.session_state[f"chk_{issue}"] = False
+        st.session_state.reset_form_after_add = False
+
+    # 2. 若剛點選「✏️ 編輯」，在元件渲染前預先載入該班資料
     if st.session_state.pending_edit is not None:
         loc, rec = st.session_state.pending_edit
         try:
@@ -369,11 +441,15 @@ elif st.session_state.user is not None:
             st.session_state.form_status = "⚠️ 有異常狀況"
             parts = [p.strip() for p in rec["details"].split("、") if p.strip()]
             st.session_state.form_issues = [p for p in parts if p in ISSUE_OPTIONS]
+            for issue in ISSUE_OPTIONS:
+                st.session_state[f"chk_{issue}"] = (issue in st.session_state.form_issues)
             st.session_state.form_other = "、".join([p for p in parts if p not in ISSUE_OPTIONS])
             st.session_state.form_note = rec.get("note", "")
         else:
             st.session_state.form_status = "✅ 正常無狀況"
             st.session_state.form_issues = []
+            for issue in ISSUE_OPTIONS:
+                st.session_state[f"chk_{issue}"] = False
             st.session_state.form_other = ""
             st.session_state.form_note = ""
         st.session_state.pending_edit = None
@@ -382,14 +458,15 @@ elif st.session_state.user is not None:
 
     if st.session_state.show_welcome:
         if len(st.session_state.temp_records) > 0:
-            st.toast(f"📂 已自動帶回您上次未送出的 {len(st.session_state.temp_records)} 筆暫存紀錄！", icon="💾")
+            st.toast(f"已自動帶回您上次未送出的 {len(st.session_state.temp_records)} 筆暫存紀錄！", icon="💾")
         else:
-            st.toast(f"🎉 歡迎 {user['name']} {user['role']}，辛苦您了！", icon="👋")
+            st.toast(f"歡迎 {user['name']} {user['role']}，辛苦您了！", icon="👋")
         st.session_state.show_welcome = False
 
     auto_save_draft_if_needed()
 
-    st.success(f"👋 **{user['name']}**（{user['role']}）辛苦了！ ｜ {now.strftime('%m/%d %H:%M')} (星期{weekday_str})")
+    # 即時跳動時間歡迎橫幅
+    render_live_inline_banner(user["name"], user["role"])
 
     col_top1, col_top2 = st.columns([2, 3])
     with col_top1:
@@ -404,7 +481,7 @@ elif st.session_state.user is not None:
     with col_top2:
         st.caption(f"☁️ 雲端草稿自動儲存：**{st.session_state.last_save_label}**")
 
-    # 兩大步驟切換按鈕（徹底分開「填寫」與「送出」，避免巡堂到一半誤按）
+    # 兩大步驟切換按鈕
     nav1, nav2 = st.columns(2)
     with nav1:
         if st.button(
@@ -425,7 +502,10 @@ elif st.session_state.user is not None:
 
     st.divider()
 
-    # ---------- 頁面 1：專心填寫單一班級巡堂狀況 ----------
+    # 排序後的暫存清單（依年級、班級數值排序）
+    sorted_items = sorted(st.session_state.temp_records.items(), key=lambda x: class_sort_key(x[0]))
+
+    # ---------- 頁面 1：巡堂填寫（含目前填寫狀況預覽） ----------
     if st.session_state.patrol_step == "fill":
         st.markdown("### 填寫 / 編修班級巡堂狀況")
         period = st.selectbox("選擇節次", PERIOD_OPTIONS, key="form_period")
@@ -454,7 +534,7 @@ elif st.session_state.user is not None:
             for idx, issue in enumerate(ISSUE_OPTIONS):
                 target_col = col_a if idx < 3 else col_b
                 with target_col:
-                    checked = st.checkbox(issue, value=(issue in st.session_state.form_issues), key=f"chk_{issue}")
+                    checked = st.checkbox(issue, key=f"chk_{issue}")
                     if checked:
                         issues_selected.append(issue)
 
@@ -478,25 +558,34 @@ elif st.session_state.user is not None:
                     "note": note if is_abnormal else ""
                 }
                 auto_save_draft_if_needed(force=True)
+                # 設定旗標：下一次 rerun 渲染元件前自動清空欄位
+                st.session_state.reset_form_after_add = True
                 if is_update:
-                    st.toast(f"🔄 已更新 {location} 的巡堂紀錄", icon="🔄")
+                    st.toast(f"已更新 {location} 的巡堂紀錄", icon="🔄")
                 else:
-                    st.toast(f"✅ 已暫存 {location}（目前共 {len(st.session_state.temp_records)} 班）", icon="📝")
+                    st.toast(f"已暫存 {location}（目前共 {len(st.session_state.temp_records)} 班）", icon="✅")
                 st.rerun()
 
-        if st.session_state.temp_records:
-            st.markdown("")
-            st.info(f"💡 目前已暫存 **{len(st.session_state.temp_records)} 個班級**。全部巡完後，請點上方「**步驟二：確認並送出**」。")
+        # 在填寫頁面下方直接顯示「目前填寫狀況」預覽（依年級班級排序）
+        st.divider()
+        st.markdown(f"### 📊 目前填寫狀況預覽（已暫存 {len(sorted_items)} 班）")
+        if not sorted_items:
+            st.caption("尚未新增任何班級紀錄。")
+        else:
+            for loc, rec in sorted_items:
+                badge = "⚠️" if rec["status"] == "有異常狀況" else "✅"
+                st.markdown(f"{badge} **{rec['location']}**（{rec['period']}）｜ {rec['details']}" + (f" ｜ 備註：{rec['note']}" if rec["note"] else ""))
+            st.info("💡 全部巡完後，請點上方「**步驟二：確認並送出**」進行最後確認與發送。")
 
-    # ---------- 頁面 2：確認清單 & 正式送出（含防誤觸勾選框） ----------
+    # ---------- 頁面 2：確認清單 & 正式送出（依年級班級排序） ----------
     else:
-        st.markdown(f"### 本次巡堂暫存清單（共 {len(st.session_state.temp_records)} 班）")
+        st.markdown(f"### 本次巡堂暫存清單（共 {len(sorted_items)} 班）")
 
-        if not st.session_state.temp_records:
+        if not sorted_items:
             st.info("目前尚未暫存任何班級，請先回「步驟一：巡堂填寫」新增紀錄。")
         else:
-            for loc, rec in list(st.session_state.temp_records.items()):
-                col_info, col_edit, col_del = st.columns([5, 1, 1])
+            for loc, rec in sorted_items:
+                col_info, col_edit, col_del = st.columns([6, 1, 1])
                 with col_info:
                     badge = "⚠️" if rec["status"] == "有異常狀況" else "✅"
                     st.markdown(f"{badge} **{rec['location']}**（{rec['period']}）｜ {rec['details']}" + (f" ｜ 備註：{rec['note']}" if rec["note"] else ""))
@@ -514,16 +603,18 @@ elif st.session_state.user is not None:
             confirm_send = st.checkbox("我已巡堂完畢，確認以上紀錄皆無誤，準備正式送出")
 
             if st.button("🚀 結束巡堂並一次送出全部紀錄", use_container_width=True, type="primary", disabled=not confirm_send):
+                # 送出時也依照年級班級排序
+                ordered_records = [rec for _, rec in sorted_items]
                 payload = {
                     "action": "submit_batch",
                     "username": user["username"],
-                    "timestamp": now.strftime("%Y-%m-%d %H:%M:%S"),
+                    "timestamp": datetime.now(tw_tz).strftime("%Y-%m-%d %H:%M:%S"),
                     "month": str(now.month),
                     "day": str(now.day),
                     "weekday": weekday_str,
                     "inspector": user["name"],
                     "role": user["role"],
-                    "records": list(st.session_state.temp_records.values())
+                    "records": ordered_records
                 }
                 with st.spinner("正在寫入試算表、生成彙整檔案並安排導師通知..."):
                     try:
@@ -534,7 +625,7 @@ elif st.session_state.user is not None:
                             result = res.json()
                             if result.get("status") == "success":
                                 st.balloons()
-                                st.toast(f"💐 感謝 {user['name']} {user['role']} 辛苦巡堂！", icon="🎉")
+                                st.toast(f"感謝 {user['name']} {user['role']} 辛苦巡堂！", icon="🎉")
                                 st.success(result.get("message", "全部送出成功！感謝您辛苦巡堂！"))
                                 st.session_state.temp_records = {}
                                 st.session_state.last_saved_json = "{}"
@@ -547,3 +638,6 @@ elif st.session_state.user is not None:
                                 st.error(format_friendly_error(result.get("message", "送出失敗")))
                     except Exception as e:
                         st.error(format_friendly_error(e))
+
+# 頁尾創作者署名
+st.markdown('<div class="footer-credit">創作者：余鼎元 丨 AI輔助生成</div>', unsafe_allow_html=True)
