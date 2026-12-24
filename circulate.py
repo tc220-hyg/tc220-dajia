@@ -3,7 +3,7 @@ import requests
 from datetime import datetime, timezone, timedelta
 
 # ===== 請填入您在 Google Apps Script 部署後的網址（必須是 /exec 結尾） =====
-APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzzofAYsZwvezrOjp2LIJ57vDvNW_ddU8FY2gyNjlEE7LbeErQUbE9COPLtwbrDwg8UZg/exec"
+APPS_SCRIPT_URL = "https://script.google.com/macros/s/您的部署ID/exec"
 # ========================================================================
 
 st.set_page_config(page_title="大甲高中電子巡堂系統", page_icon="🏫", layout="centered")
@@ -60,7 +60,7 @@ if not st.session_state.started and st.session_state.user is None:
 # 階段 2：登入畫面
 elif st.session_state.started and st.session_state.user is None:
     st.markdown("### 主管登入")
-    st.caption("提醒：連續錯誤 3 次將鎖定 5 分鐘，4～6 次鎖定 10 分鐘，以此類推。")
+    st.caption("提醒：連續錯誤 3 次將鎖定 5 分鐘，4～6 次鎖定 10 分鐘，以此類推。為維護系統安全，本系統將記錄登入時間、IP 位址與裝置資訊。")
     with st.form("login_form"):
         username = st.text_input("帳號")
         password = st.text_input("密碼", type="password")
@@ -78,12 +78,22 @@ elif st.session_state.started and st.session_state.user is None:
             if not username or not password:
                 st.warning("請輸入帳號與密碼")
             else:
+                # 取得使用者的 IP 與裝置資訊 (User-Agent)
+                headers = st.context.headers if hasattr(st, "context") and hasattr(st.context, "headers") else {}
+                client_ip = headers.get("X-Forwarded-For", headers.get("X-Real-IP", "未知IP"))
+                if "," in client_ip:
+                    client_ip = client_ip.split(",")[0].strip()
+                device_info = headers.get("User-Agent", "未知裝置")
+
                 with st.spinner("驗證中..."):
                     try:
                         res = requests.post(APPS_SCRIPT_URL, json={
                             "action": "login",
                             "username": username,
-                            "password": password
+                            "password": password,
+                            "ip": client_ip,
+                            "device": device_info,
+                            "login_time": now.strftime("%Y-%m-%d %H:%M:%S")
                         }, timeout=20)
                         if res.status_code != 200 or "application/json" not in res.headers.get("Content-Type", ""):
                             st.error(f"連線異常！狀態碼：{res.status_code}")
@@ -220,7 +230,7 @@ elif st.session_state.user is not None:
                         result = res.json()
                         if result.get("status") == "success":
                             st.success(result.get("message", "全部送出成功！"))
-                            st.session_state.temp_records = {}  # 送出成功後清空暫存清單
+                            st.session_state.temp_records = {}
                             if result.get("pdf_url"):
                                 st.markdown(f"### 🖨️ [點此開啟並直接列印彙整巡堂紀錄表 (PDF)]({result['pdf_url']})")
                             if result.get("word_url"):
