@@ -2,9 +2,9 @@ import streamlit as st
 import requests
 from datetime import datetime, timezone, timedelta
 
-# ===== 請填入您在 Google Apps Script 部署後的網址 =====
+# ===== 請填入您在 Google Apps Script 部署後的網址（必須是 /exec 結尾） =====
 APPS_SCRIPT_URL = "https://script.google.com/macros/s/您的部署ID/exec"
-# =====================================================
+# ========================================================================
 
 st.set_page_config(page_title="大甲高中電子巡堂系統", page_icon="🏫", layout="centered")
 
@@ -56,100 +56,7 @@ elif st.session_state.started and st.session_state.user is None:
                             "action": "login",
                             "username": username,
                             "password": password
-                        }, timeout=15)
-                        data = res.json()
-                        if data.get("status") == "success":
-                            st.session_state.user = data["user"]
-                            st.rerun()
-                        else:
-                            st.error(data.get("message", "登入失敗"))
-                    except Exception as e:
-                        st.error(f"連線錯誤：{e}")
-
-# 階段 3：巡堂紀錄填報畫面
-elif st.session_state.user is not None:
-    user = st.session_state.user
-    st.success(f"歡迎，**{user['name']}**（{user['role']}） | 報表時間：{now.strftime('%m/%d %H:%M')} (星期{weekday_str})")
-
-    if st.button("登出"):
-        st.session_state.user = None
-        st.session_state.started = False
-        st.rerun()
-
-    st.divider()
-
-    # 1. 節次選擇
-    period = st.selectbox(
-        "選擇節次",
-        ["早自習", "第1節", "第2節", "第3節", "第4節", "午休", "第5節", "第6節", "第7節", "第8節", "放學後"]
-    )
-
-    # 2. 篩選班級 (1~3年級, 1~14班)
-    st.markdown("#### 巡堂場所 / 班級篩選")
-    c1, c2 = st.columns(2)
-    with c1:
-        grade = st.selectbox("年級", [1, 2, 3], format_func=lambda x: f"{x} 年級")
-    with c2:
-        class_num = st.selectbox("班級", list(range(1, 15)), format_func=lambda x: f"{x} 班")
-    
-    location = f"{grade}年{class_num}班"
-    st.caption(f"目前選擇場所：**{location}**")
-
-    # 3. 狀況勾選
-    st.markdown("#### 巡堂狀況")
-    is_normal = st.checkbox("✅ 正常無狀況", value=True)
-
-    issues_selected = []
-    if not is_normal:
-        st.write("請勾選現場發現的狀況（可複選）：")
-        col_a, col_b = st.columns(2)
-        with col_a:
-            if st.checkbox("窗簾未開"): issues_selected.append("窗簾未開")
-            if st.checkbox("學生打球"): issues_selected.append("學生打球")
-            if st.checkbox("電燈未關"): issues_selected.append("電燈未關")
-        with col_b:
-            if st.checkbox("電扇未關"): issues_selected.append("電扇未關")
-            if st.checkbox("冷氣未關"): issues_selected.append("冷氣未關")
-            if st.checkbox("門未關"): issues_selected.append("門未關")
-        
-        other_issue = st.text_input("其他狀況補充（選填）")
-        if other_issue.strip():
-            issues_selected.append(other_issue.strip())
-
-    note = st.text_area("會辦處理狀況 / 備註（選填）", placeholder="例如：已提醒任課老師與班長立即改善")
-
-    # 4. 送出表單
-    if st.button("📤 送出並通知教學組長", use_container_width=True, type="primary"):
-        if not is_normal and not issues_selected:
-            st.warning("若未勾選「正常無狀況」，請至少勾選或填寫一項狀況！")
-        else:
-            status_text = "正常" if is_normal else "有狀況"
-            details_text = "正常無狀況" if is_normal else "、".join(issues_selected)
-            
-            payload = {
-                "action": "submit",
-                "timestamp": now.strftime("%Y-%m-%d %H:%M:%S"),
-                "month": str(now.month),
-                "day": str(now.day),
-                "weekday": weekday_str,
-                "inspector": user["name"],
-                "role": user["role"],
-                "period": period,
-                "location": location,
-                "status": status_text,
-                "details": details_text,
-                "note": note
-            }
-
-            with st.spinner("正在寫入巡堂紀錄表並通知教學組長..."):
-                try:
-                    res = requests.post(APPS_SCRIPT_URL, json=payload, timeout=30)
-                    result = res.json()
-                    if result.get("status") == "success":
-                        st.success(result.get("message", "送出成功！"))
-                        if result.get("pdf_url"):
-                            st.markdown(f"### 🖨️ [點此開啟並直接列印巡堂紀錄表 (PDF)]({result['pdf_url']})")
-                    else:
-                        st.error(result.get("message", "送出失敗"))
-                except Exception as e:
-                    st.error(f"送出時發生錯誤：{e}")
+                        }, timeout=20)
+                        
+                        # 檢查 Google 是否回傳真正的 JSON
+                        if res.status_code != 200 or "application/json" not in res.headers.get("Content
