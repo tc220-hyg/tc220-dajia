@@ -4,6 +4,9 @@ import requests
 import time
 import json
 import re
+import io
+import base64
+from PIL import Image
 from datetime import datetime, timezone, timedelta
 
 # ===== 請填入您在 Google Apps Script「最新部署」後的網址（必須是 /exec 結尾） =====
@@ -13,6 +16,33 @@ APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzzofAYsZwvezrOjp2LIJ
 IDLE_TIMEOUT_SECONDS = 600  # 閒置 10 分鐘自動登出
 
 st.set_page_config(page_title="大甲高中電子巡堂系統", page_icon="🏫", layout="wide")
+
+def compress_image_to_base64(uploaded_file, max_width=1024, quality=75):
+    """將手機拍攝或上傳的圖片等比例壓縮成 JPEG 並轉為 Base64，避免塞爆頻寬與雲端硬碟"""
+    if uploaded_file is None:
+        return ""
+    try:
+        img = Image.open(uploaded_file)
+        if img.mode in ("RGBA", "P"):
+            img = img.convert("RGB")
+        w, h = img.size
+        if w > max_width:
+            new_h = int(h * (max_width / w))
+            img = img.resize((max_width, new_h), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=quality, optimize=True)
+        return base64.b64encode(buf.getvalue()).decode("utf-8")
+    except Exception:
+        return ""
+
+def strip_photos_for_draft(records_dict):
+    """同步草稿至試算表時移除 Base64 圖片，避免超過 Google 試算表單格 50,000 字元上限"""
+    clean = {}
+    for loc, rec in records_dict.items():
+        r_copy = dict(rec)
+        r_copy.pop("photo_b64", None)
+        clean[loc] = r_copy
+    return clean
 
 def format_friendly_error(raw_msg):
     msg = str(raw_msg)
@@ -112,6 +142,7 @@ defaults = {
     "form_issues": [],
     "form_other": "",
     "form_note": "",
+    "photo_widget_key": 0,
 }
 for k, v in defaults.items():
     if k not in st.session_state:
@@ -120,7 +151,8 @@ for k, v in defaults.items():
 def auto_save_draft_if_needed(force=False):
     if st.session_state.user is None:
         return
-    current_json = json.dumps(st.session_state.temp_records, ensure_ascii=False, sort_keys=True)
+    clean_records = strip_photos_for_draft(st.session_state.temp_records)
+    current_json = json.dumps(clean_records, ensure_ascii=False, sort_keys=True)
     now_ts = time.time()
     need_time = (st.session_state.last_save_time is None) or (now_ts - st.session_state.last_save_time >= 5)
     if force or (current_json != st.session_state.last_saved_json and need_time):
@@ -128,7 +160,7 @@ def auto_save_draft_if_needed(force=False):
             res = requests.post(APPS_SCRIPT_URL, json={
                 "action": "save_draft",
                 "username": st.session_state.user["username"],
-                "records": st.session_state.temp_records
+                "records": clean_records
             }, timeout=8)
             if res.status_code == 200 and "application/json" in res.headers.get("Content-Type", ""):
                 data = res.json()
@@ -422,7 +454,7 @@ elif st.session_state.started and st.session_state.user is None:
                                 saved_draft = data.get("draft", {})
                                 if isinstance(saved_draft, dict) and len(saved_draft) > 0:
                                     st.session_state.temp_records = saved_draft
-                                    st.session_state.last_saved_json = json.dumps(saved_draft, ensure_ascii=False, sort_keys=True)
+                                    st.session_state.last_saved_json = json.dumps(strip_photos_for_draft(saved_draft), ensure_ascii=False, sort_keys=True)
                                     st.session_state.last_save_label = "已從雲端帶回"
                                 st.rerun()
                             else:
@@ -693,7 +725,7 @@ elif st.session_state.user is not None:
 
         if tpl_data and tpl_data.get("status") == "success":
             s = tpl_data["settings"]
-            st.info("可用自動帶入變數：`{greeting}`（導師稱謂）、`{month}`、`{day}`、`{period}`（節次）、`{location}`（班級）、`{time}`（巡堂時間）、`{details}`（狀況）、`{note}`（備註）")
+            st.info("可用自動帶入變數：`{greeting}`（導師稱謂）、`{month}`、`{day}`、`{period}`（節次）、`{location}`（班級）、`{time}`（巡堂時間）、`{details}`（狀況）、`{note}`（備註）、`{photo_url}`（現場照片連結）")
             with st.form("teacher_tpl_form"):
                 st.markdown("### ⚠️ 異常通知信範本")
                 abnormal_sub = st.text_input("異常通知信 — 主旨範本", value=s.get("abnormal_subject_tpl", ""))
@@ -953,6 +985,7 @@ elif st.session_state.user is not None:
             st.session_state.form_issues = []
             st.session_state.form_other = ""
             st.session_state.form_note = ""
+            st.session_state.photo_widget_key += 1
             for issue in ISSUE_OPTIONS:
                 st.session_state[f"chk_{issue}"] = False
             st.session_state.reset_form_after_add = False
@@ -1055,6 +1088,7 @@ elif st.session_state.user is not None:
             is_abnormal = (status_choice == "⚠️ 有異常狀況")
             issues_selected = []
             note = ""
+            photo_b64 = ""
 
             if is_abnormal:
                 st.write("請勾選異常狀況（可複選）：")
@@ -1072,6 +1106,24 @@ elif st.session_state.user is not None:
 
                 note = st.text_area("會辦處理狀況 / 備註（選填）", placeholder="例如：已提醒任課老師與班長立即改善", key="form_note")
 
+                st.markdown("#### 📷 現場照片紀錄（選填，每班限 1 張）")
+                tab_cam, tab_up = st.tabs(["📸 直接拍照", "🖼️ 從相簿上傳"])
+                cam_file = None
+                up_file = None
+                with tab_cam:
+                    cam_file = st.camera_input("開啟相機拍攝現場狀況", key=f"cam_{st.session_state.photo_widget_key}")
+                with tab_up:
+                    up_file = st.file_uploader("選擇相片檔案 (JPG/PNG)", type=["jpg", "jpeg", "png"], key=f"up_{st.session_state.photo_widget_key}")
+
+                chosen_photo = cam_file if cam_file is not None else up_file
+                if chosen_photo is not None:
+                    photo_b64 = compress_image_to_base64(chosen_photo)
+                    if photo_b64:
+                        st.success("✅ 照片已自動壓縮並準備完成，按下下方「加入 / 更新」後將一併保留！")
+                elif location in st.session_state.temp_records and st.session_state.temp_records[location].get("photo_b64"):
+                    photo_b64 = st.session_state.temp_records[location]["photo_b64"]
+                    st.info("ℹ️ 此班級目前已暫存 1 張照片（若未重拍／重傳，將保留原照片）。")
+
             st.markdown("")
             if st.button("➕ 加入 / 更新至暫存紀錄", use_container_width=True, type="primary"):
                 if is_abnormal and not issues_selected:
@@ -1083,7 +1135,8 @@ elif st.session_state.user is not None:
                         "location": location,
                         "status": "有異常狀況" if is_abnormal else "正常無狀況",
                         "details": "、".join(issues_selected) if is_abnormal else "正常無狀況",
-                        "note": note if is_abnormal else ""
+                        "note": note if is_abnormal else "",
+                        "photo_b64": photo_b64 if is_abnormal else ""
                     }
                     auto_save_draft_if_needed(force=True)
                     st.session_state.reset_form_after_add = True
@@ -1101,7 +1154,8 @@ elif st.session_state.user is not None:
             else:
                 for loc, rec in sorted_items:
                     badge_icon = "⚠️" if rec["status"] == "有異常狀況" else "✅"
-                    st.markdown(f"{badge_icon} **{rec['location']}**（{rec['period']}）｜ {rec['details']}" + (f" ｜ 備註：{rec['note']}" if rec["note"] else ""))
+                    photo_tag = " 📷" if rec.get("photo_b64") else ""
+                    st.markdown(f"{badge_icon} **{rec['location']}**（{rec['period']}）｜ {rec['details']}{photo_tag}" + (f" ｜ 備註：{rec['note']}" if rec["note"] else ""))
                 st.info("💡 全部巡完後，請點上方「**步驟二：確認並送出**」進行最後確認與發送。")
 
         else:
@@ -1128,7 +1182,8 @@ elif st.session_state.user is not None:
                         col_info, col_edit, col_del = st.columns([6, 1, 1])
                         with col_info:
                             badge_icon = "⚠️" if rec["status"] == "有異常狀況" else "✅"
-                            st.markdown(f"{badge_icon} **{rec['location']}**（{rec['period']}）｜ {rec['details']}" + (f" ｜ 備註：{rec['note']}" if rec["note"] else ""))
+                            photo_tag = " 📷（已附照片）" if rec.get("photo_b64") else ""
+                            st.markdown(f"{badge_icon} **{rec['location']}**（{rec['period']}）｜ {rec['details']}{photo_tag}" + (f" ｜ 備註：{rec['note']}" if rec["note"] else ""))
                         with col_edit:
                             if st.button("✏️", key=f"edit_{loc}", help=f"編修 {loc}"):
                                 st.session_state.pending_edit = (loc, rec)
@@ -1156,9 +1211,9 @@ elif st.session_state.user is not None:
                             "role": user["role"],
                             "records": ordered_records
                         }
-                        with st.spinner("正在寫入試算表、生成彙整檔案並安排導師通知..."):
+                        with st.spinner("正在排隊寫入試算表、上傳照片、生成彙整檔案並安排導師通知..."):
                             try:
-                                res = requests.post(APPS_SCRIPT_URL, json=payload, timeout=40)
+                                res = requests.post(APPS_SCRIPT_URL, json=payload, timeout=60)
                                 if res.status_code != 200 or "application/json" not in res.headers.get("Content-Type", ""):
                                     st.error(f"⚠️ 送出異常！伺服器回應狀態碼：{res.status_code}")
                                 else:
