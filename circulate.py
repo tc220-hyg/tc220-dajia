@@ -10,8 +10,8 @@ from PIL import Image
 from datetime import datetime, timezone, timedelta
 
 # ===== 優先從 Streamlit Secrets 讀取網址與 API 密鑰（更安全） =====
-APPS_SCRIPT_URL = st.secrets.get("APPS_SCRIPT_URL", "https://script.google.com/macros/s/AKfycbzzofAYsZwvezrOjp2LIJ57vDvNW_ddU8FY2gyNjlEE7LbeErQUbE9COPLtwbrDwg8UZg/exec")
-API_SECRET = st.secrets.get("API_SECRET", "DJSH_TC_26877165_ChangeMe_RandomKey!")
+APPS_SCRIPT_URL = st.secrets["APPS_SCRIPT_URL"]
+API_SECRET = st.secrets["API_SECRET"]
 # ==================================================================
 
 IDLE_TIMEOUT_SECONDS = 600  # 閒置 10 分鐘自動登出
