@@ -159,28 +159,38 @@ if st.session_state.user is not None:
     else:
         st.session_state.last_activity_time = now_ts
 
-# 側邊欄設定（字體調整 + 獨立頁面選單）
+# 側邊欄設定（動態依權限開關顯示選單）
 with st.sidebar:
     st.header("👓 閱讀字體設定")
     base_font_size = st.slider("全站文字大小 (px)", min_value=18, max_value=36, value=22, step=2)
 
     page_mode = "📝 電子巡堂作業"
-    if st.session_state.user and st.session_state.user.get("is_admin"):
+    if st.session_state.user:
         perm_level = st.session_state.user.get("perm_level", "normal")
-        st.divider()
-        menu_title = "👑 最高權限選單" if perm_level == "super" else "🔑 高權限選單"
-        st.markdown(f"### {menu_title}")
-        page_mode = st.radio(
-            "切換頁面",
-            [
-                "📝 電子巡堂作業",
-                "🛠️ 系統管理後台",
-                "✉️ 編修導師訊息範本",
-                "👩‍🏫 編修導師資料",
-                "➕ 新增帳號"
-            ],
-            label_visibility="collapsed"
-        )
+        features = st.session_state.user.get("features", {})
+
+        menu_items = ["📝 電子巡堂作業"]
+        if features.get("admin_panel"):
+            menu_items.append("🛠️ 系統管理後台")
+        if features.get("edit_templates"):
+            menu_items.append("✉️ 編修導師訊息範本")
+        if features.get("edit_teachers"):
+            menu_items.append("👩‍🏫 編修導師資料")
+        if features.get("add_user"):
+            menu_items.append("➕ 新增帳號")
+        if perm_level == "super" or features.get("manage_permissions"):
+            menu_items.append("🛡️ 權限管理")
+
+        if len(menu_items) > 1:
+            st.divider()
+            level_label_map = {
+                "super": "👑 最高權限選單",
+                "high": "🔑 高權限選單",
+                "netadmin": "🛠️ 網管選單",
+                "staff": "📋 教學組選單"
+            }
+            st.markdown(f"### {level_label_map.get(perm_level, '📌 功能選單')}")
+            page_mode = st.radio("切換頁面", menu_items, label_visibility="collapsed")
 
 # 注入寬版 + 修復標題上方裁切 + 老花友善全域放大 CSS + 右上角浮動登出按鈕
 st.markdown(f"""
@@ -399,7 +409,7 @@ elif st.session_state.started and st.session_state.user is None:
                             if data.get("status") == "success":
                                 st.session_state.user = data["user"]
                                 st.session_state.last_activity_time = time.time()
-                                if data["user"].get("is_admin"):
+                                if data["user"].get("is_admin") or data["user"].get("perm_level") != "normal":
                                     st.session_state.admin_pwd_cache = password
                                 st.session_state.show_welcome = True
                                 st.session_state.patrol_step = "fill"
@@ -422,7 +432,13 @@ elif st.session_state.started and st.session_state.user is None:
 elif st.session_state.user is not None:
     user = st.session_state.user
     perm_level = user.get("perm_level", "normal")
-    badge = "👑 最高管理者" if perm_level == "super" else "🔑 高權限管理者"
+    badge_map = {
+        "super": "👑 最高管理者",
+        "high": "🔑 高權限管理者",
+        "netadmin": "🛠️ 網管",
+        "staff": "📋 教學組組員"
+    }
+    badge = badge_map.get(perm_level, "👤 一般使用者")
 
     st.markdown('<div class="floating-logout-anchor"></div>', unsafe_allow_html=True)
     if st.button("🚪 登出", key="floating_logout"):
@@ -439,16 +455,138 @@ elif st.session_state.user is not None:
         st.session_state.last_activity_time = None
         st.rerun()
 
-    # 獨立頁面 1：新增帳號
-    if page_mode == "➕ 新增帳號":
+    # 獨立頁面 0：🛡️ 權限管理（僅限最高管理者）
+    if page_mode == "🛡️ 權限管理":
+        st.success(f"{badge}：**{user['name']}**（{user['role']}）｜ 權限層級與開關管理")
+
+        tab_perm_toggle, tab_perm_users = st.tabs(["⚙️ 各層級功能開關", "👥 調整帳號權限等級"])
+
+        with tab_perm_toggle:
+            with st.spinner("讀取權限開關設定..."):
+                try:
+                    p_res = requests.post(APPS_SCRIPT_URL, json={
+                        "action": "super_get_role_permissions",
+                        "admin_username": user["username"],
+                        "admin_password": st.session_state.admin_pwd_cache
+                    }, timeout=20).json()
+                except Exception as e:
+                    st.error(format_friendly_error(e))
+                    p_res = None
+
+            if p_res and p_res.get("status") == "success":
+                perms = p_res["permissions"]
+                with st.form("role_perm_matrix_form"):
+                    st.markdown("### 第二層：高權限")
+                    h_p = perms.get("high", {})
+                    h_panel = st.toggle("開啟「系統管理後台」", value=bool(h_p.get("admin_panel", True)), key="h_panel")
+                    h_tpl = st.toggle("開啟「編修導師訊息範本」", value=bool(h_p.get("edit_templates", True)), key="h_tpl")
+                    h_tchr = st.toggle("開啟「編修導師資料」", value=bool(h_p.get("edit_teachers", True)), key="h_tchr")
+                    h_add = st.toggle("開啟「新增帳號（限向下建立）」", value=bool(h_p.get("add_user", True)), key="h_add")
+
+                    st.divider()
+                    st.markdown("### 第三層：網管")
+                    n_p = perms.get("netadmin", {})
+                    n_panel = st.toggle("開啟「系統管理後台」", value=bool(n_p.get("admin_panel", True)), key="n_panel")
+                    n_tpl = st.toggle("開啟「編修導師訊息範本」", value=bool(n_p.get("edit_templates", False)), key="n_tpl")
+                    n_tchr = st.toggle("開啟「編修導師資料」", value=bool(n_p.get("edit_teachers", True)), key="n_tchr")
+                    n_add = st.toggle("開啟「新增帳號（限一般）」", value=bool(n_p.get("add_user", False)), key="n_add")
+
+                    st.divider()
+                    st.markdown("### 第三層：教學組組員")
+                    s_p = perms.get("staff", {})
+                    s_panel = st.toggle("開啟「系統管理後台」", value=bool(s_p.get("admin_panel", False)), key="s_panel")
+                    s_tpl = st.toggle("開啟「編修導師訊息範本」", value=bool(s_p.get("edit_templates", True)), key="s_tpl")
+                    s_tchr = st.toggle("開啟「編修導師資料」", value=bool(s_p.get("edit_teachers", True)), key="s_tchr")
+                    s_add = st.toggle("開啟「新增帳號（限一般）」", value=bool(s_p.get("add_user", False)), key="s_add")
+
+                    if st.form_submit_button("💾 儲存權限開關設定", type="primary", use_container_width=True):
+                        save_res = requests.post(APPS_SCRIPT_URL, json={
+                            "action": "super_save_role_permissions",
+                            "admin_username": user["username"],
+                            "admin_password": st.session_state.admin_pwd_cache,
+                            "permissions": {
+                                "high": {
+                                    "admin_panel": h_panel,
+                                    "edit_templates": h_tpl,
+                                    "edit_teachers": h_tchr,
+                                    "add_user": h_add
+                                },
+                                "netadmin": {
+                                    "admin_panel": n_panel,
+                                    "edit_templates": n_tpl,
+                                    "edit_teachers": n_tchr,
+                                    "add_user": n_add
+                                },
+                                "staff": {
+                                    "admin_panel": s_panel,
+                                    "edit_templates": s_tpl,
+                                    "edit_teachers": s_tchr,
+                                    "add_user": s_add
+                                }
+                            }
+                        }, timeout=20).json()
+                        if save_res.get("status") == "success":
+                            st.success(save_res.get("message"))
+                        else:
+                            st.error(save_res.get("message"))
+            elif p_res:
+                st.error(p_res.get("message"))
+
+        with tab_perm_users:
+            with st.spinner("讀取使用者清單..."):
+                try:
+                    u_res = requests.post(APPS_SCRIPT_URL, json={
+                        "action": "super_get_users",
+                        "admin_username": user["username"],
+                        "admin_password": st.session_state.admin_pwd_cache
+                    }, timeout=20).json()
+                except Exception as e:
+                    st.error(format_friendly_error(e))
+                    u_res = None
+
+            if u_res and u_res.get("status") == "success":
+                all_users = u_res.get("users", [])
+                if all_users:
+                    st.dataframe(all_users, use_container_width=True)
+                    u_map = {f"{u['username']} - {u['name']}（目前：{u['permission']}）": u for u in all_users}
+                    chosen_u_label = st.selectbox("選擇要調整權限的帳號", list(u_map.keys()))
+                    chosen_u = u_map[chosen_u_label]
+                    perm_choices = ["最高管理者", "高權限", "網管", "教學組組員", "一般"]
+                    cur_idx = perm_choices.index(chosen_u["permission"]) if chosen_u["permission"] in perm_choices else 4
+                    new_perm_val = st.selectbox("設定新權限等級", perm_choices, index=cur_idx)
+                    if st.button("💾 更新此帳號權限", type="primary", use_container_width=True):
+                        upd_u = requests.post(APPS_SCRIPT_URL, json={
+                            "action": "super_update_user_permission",
+                            "admin_username": user["username"],
+                            "admin_password": st.session_state.admin_pwd_cache,
+                            "target_username": chosen_u["username"],
+                            "new_permission": new_perm_val
+                        }, timeout=20).json()
+                        if upd_u.get("status") == "success":
+                            st.success(upd_u.get("message"))
+                            st.rerun()
+                        else:
+                            st.error(upd_u.get("message"))
+            elif u_res:
+                st.error(u_res.get("message"))
+
+    # 獨立頁面 1：新增帳號（嚴格限制只能向下設定）
+    elif page_mode == "➕ 新增帳號":
         st.success(f"{badge}：**{user['name']}**（{user['role']}）｜ 新增使用者帳號")
-        st.markdown("### 建立新帳號")
+        st.markdown("### 建立新帳號（僅能向下指派權限）")
         with st.form("page_add_user_form", clear_on_submit=True):
             new_u = st.text_input("帳號", placeholder="請輸入登入帳號")
             new_p = st.text_input("密碼", type="password", placeholder="請輸入登入密碼")
             new_n = st.text_input("姓名", placeholder="例如：王小明")
             new_r = st.text_input("職稱", placeholder="例如：學務主任、教學組長")
-            perm_options = ["一般", "高權限", "最高管理者"] if perm_level == "super" else ["一般", "高權限"]
+
+            if perm_level == "super":
+                perm_options = ["高權限", "網管", "教學組組員", "一般", "最高管理者"]
+            elif perm_level == "high":
+                perm_options = ["網管", "教學組組員", "一般"]
+            else:
+                perm_options = ["一般"]
+
             new_perm = st.selectbox("權限等級", perm_options)
             submitted = st.form_submit_button("✅ 新增帳號", type="primary", use_container_width=True)
             if submitted:
@@ -532,7 +670,6 @@ elif st.session_state.user is not None:
             st.rerun()
 
         teachers = load_teachers_list(user)
-
         tab_edit, tab_add, tab_list = st.tabs(["✏️ 修改既有導師", "➕ 新增導師", "📋 檢視全部清單"])
 
         with tab_edit:
@@ -621,7 +758,7 @@ elif st.session_state.user is not None:
             else:
                 st.info("目前沒有導師資料。")
 
-    # 獨立頁面 4：系統管理後台（高權限 / 最高管理者）
+    # 獨立頁面 4：系統管理後台
     elif page_mode == "🛠️ 系統管理後台":
         st.success(f"{badge}：**{user['name']}**（{user['role']}）｜ 系統管理後台")
 
@@ -937,8 +1074,8 @@ elif st.session_state.user is not None:
                 st.caption("尚未新增任何班級紀錄。")
             else:
                 for loc, rec in sorted_items:
-                    badge = "⚠️" if rec["status"] == "有異常狀況" else "✅"
-                    st.markdown(f"{badge} **{rec['location']}**（{rec['period']}）｜ {rec['details']}" + (f" ｜ 備註：{rec['note']}" if rec["note"] else ""))
+                    badge_icon = "⚠️" if rec["status"] == "有異常狀況" else "✅"
+                    st.markdown(f"{badge_icon} **{rec['location']}**（{rec['period']}）｜ {rec['details']}" + (f" ｜ 備註：{rec['note']}" if rec["note"] else ""))
                 st.info("💡 全部巡完後，請點上方「**步驟二：確認並送出**」進行最後確認與發送。")
 
         else:
@@ -964,8 +1101,8 @@ elif st.session_state.user is not None:
                     for loc, rec in sorted_items:
                         col_info, col_edit, col_del = st.columns([6, 1, 1])
                         with col_info:
-                            badge = "⚠️" if rec["status"] == "有異常狀況" else "✅"
-                            st.markdown(f"{badge} **{rec['location']}**（{rec['period']}）｜ {rec['details']}" + (f" ｜ 備註：{rec['note']}" if rec["note"] else ""))
+                            badge_icon = "⚠️" if rec["status"] == "有異常狀況" else "✅"
+                            st.markdown(f"{badge_icon} **{rec['location']}**（{rec['period']}）｜ {rec['details']}" + (f" ｜ 備註：{rec['note']}" if rec["note"] else ""))
                         with col_edit:
                             if st.button("✏️", key=f"edit_{loc}", help=f"編修 {loc}"):
                                 st.session_state.pending_edit = (loc, rec)
