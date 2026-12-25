@@ -9,13 +9,20 @@ import base64
 from PIL import Image
 from datetime import datetime, timezone, timedelta
 
-# ===== 請填入您在 Google Apps Script「最新部署」後的網址（必須是 /exec 結尾） =====
-APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzzofAYsZwvezrOjp2LIJ57vDvNW_ddU8FY2gyNjlEE7LbeErQUbE9COPLtwbrDwg8UZg/exec"
-# ==============================================================================
+# ===== 優先從 Streamlit Secrets 讀取網址與 API 密鑰（更安全） =====
+APPS_SCRIPT_URL = st.secrets.get("APPS_SCRIPT_URL", "https://script.google.com/macros/s/AKfycbzzofAYsZwvezrOjp2LIJ57vDvNW_ddU8FY2gyNjlEE7LbeErQUbE9COPLtwbrDwg8UZg/exec")
+API_SECRET = st.secrets.get("API_SECRET", "DJSH_TC_26877165_ChangeMe_RandomKey!")
+# ==================================================================
 
 IDLE_TIMEOUT_SECONDS = 600  # 閒置 10 分鐘自動登出
 
 st.set_page_config(page_title="大甲高中電子巡堂系統", page_icon="🏫", layout="wide")
+
+def api_post(payload, timeout=20):
+    """統一的後端呼叫函式：自動夾帶 API_SECRET 通行密鑰"""
+    req_data = dict(payload)
+    req_data["api_secret"] = API_SECRET
+    return requests.post(APPS_SCRIPT_URL, json=req_data, timeout=timeout)
 
 def compress_image_to_base64(uploaded_file, max_width=1024, quality=75):
     if uploaded_file is None:
@@ -44,10 +51,11 @@ def strip_photos_for_draft(records_dict):
 
 def format_friendly_error(raw_msg):
     msg = str(raw_msg)
-    if "UrlFetchApp" in msg or "external_request" in msg:
+    if "API 密鑰" in msg or "未授權" in msg:
+        return "⚠️ **系統安全驗證失敗**：請確認 Streamlit Secrets 的 `API_SECRET` 與 Apps Script 的 `API_SECRET` 完全一致。"
+    elif "UrlFetchApp" in msg or "external_request" in msg:
         return (
             "⚠️ **後端版本過舊或權限未更新**：\n"
-            "目前 `circulate.py` 呼叫的網址還在執行舊版包含 `UrlFetchApp` 的程式碼！\n"
             "👉 請確認 Apps Script 已重新「部署 → 管理部署作業 → 編輯 → **建立新版本** → 部署」。"
         )
     elif "OUTPUT_FOLDER_ID" in msg or "folder" in msg.lower():
@@ -166,7 +174,7 @@ def auto_save_draft_if_needed(force=False):
     need_time = (st.session_state.last_save_time is None) or (now_ts - st.session_state.last_save_time >= 5)
     if force or (current_json != st.session_state.last_saved_json and need_time):
         try:
-            res = requests.post(APPS_SCRIPT_URL, json={
+            res = api_post({
                 "action": "save_draft",
                 "username": st.session_state.user["username"],
                 "records": clean_records
@@ -397,7 +405,7 @@ def load_teachers_list(user):
     if st.session_state.teachers_cache is None:
         with st.spinner("讀取導師清單中..."):
             try:
-                t_res = requests.post(APPS_SCRIPT_URL, json={
+                t_res = api_post({
                     "action": "admin_get_teachers",
                     "admin_username": user["username"],
                     "admin_password": st.session_state.admin_pwd_cache
@@ -457,7 +465,7 @@ elif st.session_state.started and st.session_state.user is None:
 
                 with st.spinner("驗證中..."):
                     try:
-                        res = requests.post(APPS_SCRIPT_URL, json={
+                        res = api_post({
                             "action": "login",
                             "username": username,
                             "password": password,
@@ -542,7 +550,7 @@ elif st.session_state.user is not None:
 
         with st.spinner("載入帳號鎖定狀態與登入稽核紀錄..."):
             try:
-                sec_res = requests.post(APPS_SCRIPT_URL, json={
+                sec_res = api_post({
                     "action": "admin_get_security_data",
                     "admin_username": user["username"],
                     "admin_password": st.session_state.admin_pwd_cache
@@ -564,7 +572,7 @@ elif st.session_state.user is not None:
                         st.write(f"帳號：**{lu['username']}** ｜ 累計錯誤 {lu['fail_count']} 次 ｜ {status_txt}")
                     with col_u2:
                         if st.button("解鎖", key=f"unlock_{lu['username']}"):
-                            ul_res = requests.post(APPS_SCRIPT_URL, json={
+                            ul_res = api_post({
                                 "action": "admin_unlock_user",
                                 "admin_username": user["username"],
                                 "admin_password": st.session_state.admin_pwd_cache,
@@ -593,7 +601,7 @@ elif st.session_state.user is not None:
         with tab_perm_toggle:
             with st.spinner("讀取權限開關設定..."):
                 try:
-                    p_res = requests.post(APPS_SCRIPT_URL, json={
+                    p_res = api_post({
                         "action": "super_get_role_permissions",
                         "admin_username": user["username"],
                         "admin_password": st.session_state.admin_pwd_cache
@@ -632,7 +640,7 @@ elif st.session_state.user is not None:
                     s_sec = st.toggle("開啟「資安與稽核管理（解鎖／登入紀錄）」", value=bool(s_p.get("security_audit", False)), key="s_sec")
 
                     if st.form_submit_button("💾 儲存權限開關設定", type="primary", use_container_width=True):
-                        save_res = requests.post(APPS_SCRIPT_URL, json={
+                        save_res = api_post({
                             "action": "super_save_role_permissions",
                             "admin_username": user["username"],
                             "admin_password": st.session_state.admin_pwd_cache,
@@ -658,7 +666,7 @@ elif st.session_state.user is not None:
         with tab_perm_users:
             with st.spinner("讀取使用者清單..."):
                 try:
-                    u_res = requests.post(APPS_SCRIPT_URL, json={
+                    u_res = api_post({
                         "action": "super_get_users",
                         "admin_username": user["username"],
                         "admin_password": st.session_state.admin_pwd_cache
@@ -678,7 +686,7 @@ elif st.session_state.user is not None:
                     cur_idx = perm_choices.index(chosen_u["permission"]) if chosen_u["permission"] in perm_choices else 4
                     new_perm_val = st.selectbox("設定新權限等級", perm_choices, index=cur_idx)
                     if st.button("💾 更新此帳號權限", type="primary", use_container_width=True):
-                        upd_u = requests.post(APPS_SCRIPT_URL, json={
+                        upd_u = api_post({
                             "action": "super_update_user_permission",
                             "admin_username": user["username"],
                             "admin_password": st.session_state.admin_pwd_cache,
@@ -699,7 +707,7 @@ elif st.session_state.user is not None:
         st.markdown("### 建立新帳號（僅能向下指派權限）")
         with st.form("page_add_user_form", clear_on_submit=True):
             new_u = st.text_input("帳號", placeholder="請輸入登入帳號")
-            new_p = st.text_input("密碼", type="password", placeholder="請輸入登入密碼")
+            new_p = st.text_input("密碼", type="password", placeholder="建議 8 碼以上含英數與符號")
             new_n = st.text_input("姓名", placeholder="例如：王小明")
             new_r = st.text_input("職稱", placeholder="例如：學務主任、教學組長")
 
@@ -715,10 +723,12 @@ elif st.session_state.user is not None:
             if submitted:
                 if not new_u.strip() or not new_p.strip() or not new_n.strip() or not new_r.strip():
                     st.warning("請完整填寫帳號、密碼、姓名與職稱！")
+                elif len(new_p.strip()) < 8:
+                    st.warning("為了系統安全，密碼長度請至少設定 8 碼以上！")
                 else:
                     with st.spinner("新增中..."):
                         try:
-                            add_res = requests.post(APPS_SCRIPT_URL, json={
+                            add_res = api_post({
                                 "action": "admin_add_user",
                                 "admin_username": user["username"],
                                 "admin_password": st.session_state.admin_pwd_cache,
@@ -737,12 +747,12 @@ elif st.session_state.user is not None:
                         except Exception as e:
                             st.error(f"連線錯誤：{e}")
 
-    # ✉️ 編修導師訊息文字（純文字版，完全無程式碼變數！）
+    # ✉️ 編修導師訊息文字（純文字版）
     elif page_mode == "✉️ 編修導師訊息文字":
         st.success(f"{badge}：**{user['name']}**（{user['role']}）｜ 編修導師訊息文字（純文字，免改程式碼）")
         with st.spinner("讀取目前信件文字設定中..."):
             try:
-                res = requests.post(APPS_SCRIPT_URL, json={
+                res = api_post({
                     "action": "admin_get_data",
                     "admin_username": user["username"],
                     "admin_password": st.session_state.admin_pwd_cache
@@ -761,7 +771,7 @@ elif st.session_state.user is not None:
                 sig_text = st.text_area("3️⃣ 所有信件固定署名", value=s.get("email_signature_text", ""), height=100)
 
                 if st.form_submit_button("💾 儲存訊息文字", type="primary", use_container_width=True):
-                    upd_res = requests.post(APPS_SCRIPT_URL, json={
+                    upd_res = api_post({
                         "action": "admin_update_settings",
                         "admin_username": user["username"],
                         "admin_password": st.session_state.admin_pwd_cache,
@@ -812,7 +822,7 @@ elif st.session_state.user is not None:
                             st.warning("請完整填寫班級、姓名與信箱！")
                         else:
                             with st.spinner("更新中..."):
-                                r = requests.post(APPS_SCRIPT_URL, json={
+                                r = api_post({
                                     "action": "admin_save_teacher",
                                     "admin_username": user["username"],
                                     "admin_password": st.session_state.admin_pwd_cache,
@@ -830,7 +840,7 @@ elif st.session_state.user is not None:
 
                     if del_btn:
                         with st.spinner("刪除中..."):
-                            r = requests.post(APPS_SCRIPT_URL, json={
+                            r = api_post({
                                 "action": "admin_delete_teacher",
                                 "admin_username": user["username"],
                                 "admin_password": st.session_state.admin_pwd_cache,
@@ -866,7 +876,7 @@ elif st.session_state.user is not None:
                         st.warning(f"⚠️ 警告：班級「{add_cls}」已存在，不可重複新增！請至「✏️ 修改既有導師」進行修改。")
                     else:
                         with st.spinner("新增中..."):
-                            r = requests.post(APPS_SCRIPT_URL, json={
+                            r = api_post({
                                 "action": "admin_save_teacher",
                                 "admin_username": user["username"],
                                 "admin_password": st.session_state.admin_pwd_cache,
@@ -897,7 +907,7 @@ elif st.session_state.user is not None:
 
         with st.spinner("載入系統設定與監控資料中..."):
             try:
-                res = requests.post(APPS_SCRIPT_URL, json={
+                res = api_post({
                     "action": "admin_get_data",
                     "admin_username": user["username"],
                     "admin_password": st.session_state.admin_pwd_cache
@@ -926,7 +936,7 @@ elif st.session_state.user is not None:
                     if min_min > max_min:
                         st.warning("最小分鐘數不可大於最大分鐘數！")
                     else:
-                        upd_res = requests.post(APPS_SCRIPT_URL, json={
+                        upd_res = api_post({
                             "action": "admin_update_settings",
                             "admin_username": user["username"],
                             "admin_password": st.session_state.admin_pwd_cache,
@@ -955,7 +965,7 @@ elif st.session_state.user is not None:
                     st.write(f"• **{pm['to']}** ｜ {pm['subject']}（預計：`{pm['scheduled_time']}`）")
                 if st.button("⚡ 立即寄出全部待寄信件（不等延遲時間）", type="primary"):
                     with st.spinner("正在強制寄出佇列中所有信件..."):
-                        fl_res = requests.post(APPS_SCRIPT_URL, json={
+                        fl_res = api_post({
                             "action": "admin_flush_queue",
                             "admin_username": user["username"],
                             "admin_password": st.session_state.admin_pwd_cache
@@ -997,7 +1007,7 @@ elif st.session_state.user is not None:
                         st.warning("請填寫信件主旨與內容！")
                     else:
                         with st.spinner("正在發送信件..."):
-                            s_res = requests.post(APPS_SCRIPT_URL, json={
+                            s_res = api_post({
                                 "action": "admin_send_teacher_message",
                                 "admin_username": user["username"],
                                 "admin_password": st.session_state.admin_pwd_cache,
@@ -1259,7 +1269,7 @@ elif st.session_state.user is not None:
                         }
                         with st.spinner("正在排隊寫入試算表、上傳照片、生成彙整檔案並安排導師通知..."):
                             try:
-                                res = requests.post(APPS_SCRIPT_URL, json=payload, timeout=60)
+                                res = api_post(payload, timeout=60)
                                 if res.status_code != 200 or "application/json" not in res.headers.get("Content-Type", ""):
                                     st.error(f"⚠️ 送出異常！伺服器回應狀態碼：{res.status_code}")
                                 else:
