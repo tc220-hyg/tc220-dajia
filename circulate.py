@@ -10,6 +10,8 @@ from datetime import datetime, timezone, timedelta
 APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzzofAYsZwvezrOjp2LIJ57vDvNW_ddU8FY2gyNjlEE7LbeErQUbE9COPLtwbrDwg8UZg/exec"
 # ==============================================================================
 
+IDLE_TIMEOUT_SECONDS = 600  # 閒置 10 分鐘自動登出
+
 st.set_page_config(page_title="大甲高中電子巡堂系統", page_icon="🏫", layout="wide")
 
 def format_friendly_error(raw_msg):
@@ -101,6 +103,8 @@ defaults = {
     "last_saved_json": "{}",
     "last_save_time": None,
     "last_save_label": "尚未儲存",
+    "last_activity_time": None,
+    "idle_logged_out": False,
     "form_period": get_default_period(now),
     "form_grade": 1,
     "form_class": 1,
@@ -113,15 +117,57 @@ for k, v in defaults.items():
     if k not in st.session_state:
         st.session_state[k] = v
 
-# 側邊欄設定（長輩老花友善字體調整 + 最高權限新增帳號）
+def auto_save_draft_if_needed(force=False):
+    if st.session_state.user is None:
+        return
+    current_json = json.dumps(st.session_state.temp_records, ensure_ascii=False, sort_keys=True)
+    now_ts = time.time()
+    need_time = (st.session_state.last_save_time is None) or (now_ts - st.session_state.last_save_time >= 5)
+    if force or (current_json != st.session_state.last_saved_json and need_time):
+        try:
+            res = requests.post(APPS_SCRIPT_URL, json={
+                "action": "save_draft",
+                "username": st.session_state.user["username"],
+                "records": st.session_state.temp_records
+            }, timeout=8)
+            if res.status_code == 200 and "application/json" in res.headers.get("Content-Type", ""):
+                data = res.json()
+                if data.get("status") == "success":
+                    st.session_state.last_saved_json = current_json
+                    st.session_state.last_save_time = now_ts
+                    st.session_state.last_save_label = datetime.now(tw_tz).strftime("%H:%M:%S")
+        except Exception:
+            pass
+
+# ===== 閒置 10 分鐘自動登出檢查 =====
+if st.session_state.user is not None:
+    now_ts = time.time()
+    if st.session_state.last_activity_time is not None and (now_ts - st.session_state.last_activity_time > IDLE_TIMEOUT_SECONDS):
+        auto_save_draft_if_needed(force=True)
+        st.session_state.user = None
+        st.session_state.admin_pwd_cache = ""
+        st.session_state.started = False
+        st.session_state.temp_records = {}
+        st.session_state.teachers_cache = None
+        st.session_state.patrol_step = "fill"
+        st.session_state.period_initialized = False
+        st.session_state.last_activity_time = None
+        st.session_state.idle_logged_out = True
+        st.rerun()
+    else:
+        st.session_state.last_activity_time = now_ts
+
+# 側邊欄設定（長輩老花友善字體調整 + 高權限/最高權限新增帳號）
 with st.sidebar:
     st.header("👓 閱讀字體設定")
     base_font_size = st.slider("全站文字大小 (px)", min_value=18, max_value=36, value=22, step=2)
 
     page_mode = "📝 電子巡堂作業"
     if st.session_state.user and st.session_state.user.get("is_admin"):
+        perm_level = st.session_state.user.get("perm_level", "normal")
         st.divider()
-        st.markdown("### 👑 最高權限選單")
+        menu_title = "👑 最高權限選單" if perm_level == "super" else "🔑 高權限選單"
+        st.markdown(f"### {menu_title}")
         page_mode = st.radio(
             "切換頁面",
             ["📝 電子巡堂作業", "🛠️ 系統管理後台"],
@@ -134,7 +180,8 @@ with st.sidebar:
                 new_p = st.text_input("密碼", type="password")
                 new_n = st.text_input("姓名")
                 new_r = st.text_input("職稱", placeholder="例如：學務主任、組長")
-                new_perm = st.selectbox("權限", ["一般", "最高管理者"])
+                perm_options = ["一般", "高權限", "最高管理者"] if perm_level == "super" else ["一般", "高權限"]
+                new_perm = st.selectbox("權限", perm_options)
                 submitted = st.form_submit_button("✅ 新增帳號", type="primary", use_container_width=True)
                 if submitted:
                     if not new_u.strip() or not new_p.strip() or not new_n.strip() or not new_r.strip():
@@ -160,8 +207,6 @@ with st.sidebar:
                                     st.error(add_res.get("message", "新增失敗"))
                             except Exception as e:
                                 st.error(f"連線錯誤：{e}")
-    st.divider()
-    st.caption("創作者：余鼎元 丨 AI輔助生成")
 
 # 注入寬版 + 單行標題 + 老花友善全域放大 CSS + 右上角浮動登出按鈕
 st.markdown(f"""
@@ -254,30 +299,7 @@ div[data-testid="stRadio"] input {{
 </style>
 """, unsafe_allow_html=True)
 
-def auto_save_draft_if_needed(force=False):
-    if st.session_state.user is None:
-        return
-    current_json = json.dumps(st.session_state.temp_records, ensure_ascii=False, sort_keys=True)
-    now_ts = time.time()
-    need_time = (st.session_state.last_save_time is None) or (now_ts - st.session_state.last_save_time >= 5)
-    if force or (current_json != st.session_state.last_saved_json and need_time):
-        try:
-            res = requests.post(APPS_SCRIPT_URL, json={
-                "action": "save_draft",
-                "username": st.session_state.user["username"],
-                "records": st.session_state.temp_records
-            }, timeout=8)
-            if res.status_code == 200 and "application/json" in res.headers.get("Content-Type", ""):
-                data = res.json()
-                if data.get("status") == "success":
-                    st.session_state.last_saved_json = current_json
-                    st.session_state.last_save_time = now_ts
-                    st.session_state.last_save_label = datetime.now(tw_tz).strftime("%H:%M:%S")
-        except Exception:
-            pass
-
 def render_live_hero_clock():
-    """首頁超大即時跳動時鐘（台灣時間 UTC+8）"""
     components.html("""
     <div style="text-align:center; background:#eef4ff; border:3px solid #2b6cb0; border-radius:20px; padding:32px 16px; margin:8px 0; font-family: -apple-system, BlinkMacSystemFont, 'Microsoft JhengHei', sans-serif;">
         <div id="live-date" style="font-size:28px; color:#2c5282; font-weight:700; margin-bottom:10px;">載入中...</div>
@@ -303,7 +325,6 @@ def render_live_hero_clock():
     """, height=195)
 
 def render_live_inline_banner(name, role):
-    """登入後頂部即時跳動時間歡迎橫幅（台灣時間 UTC+8）"""
     components.html(f"""
     <div style="background:#d4edda; color:#155724; border:1px solid #c3e6cb; border-radius:10px; padding:14px 18px; font-size:22px; font-weight:700; font-family: -apple-system, BlinkMacSystemFont, 'Microsoft JhengHei', sans-serif;">
         👋 {name}（{role}）辛苦了！ ｜ <span id="inline-clock">--/-- --:--:-- (星期-)</span>
@@ -329,8 +350,12 @@ def render_live_inline_banner(name, role):
 st.markdown('<div class="school-title">🏫 臺中市立大甲高級中等學校</div>', unsafe_allow_html=True)
 st.markdown('<div class="school-subtitle">電子巡堂紀錄系統</div>', unsafe_allow_html=True)
 
-# 階段 1：首頁（超大即時時間 + 超大開始巡堂按鈕）
+# 階段 1：首頁
 if not st.session_state.started and st.session_state.user is None:
+    if st.session_state.idle_logged_out:
+        st.warning("⏰ 您已閒置超過 10 分鐘，系統已自動儲存草稿並安全登出。")
+        st.session_state.idle_logged_out = False
+
     render_live_hero_clock()
 
     st.markdown('<div class="start-btn">', unsafe_allow_html=True)
@@ -381,6 +406,7 @@ elif st.session_state.started and st.session_state.user is None:
                             data = res.json()
                             if data.get("status") == "success":
                                 st.session_state.user = data["user"]
+                                st.session_state.last_activity_time = time.time()
                                 if data["user"].get("is_admin"):
                                     st.session_state.admin_pwd_cache = password
                                 st.session_state.show_welcome = True
@@ -398,9 +424,10 @@ elif st.session_state.started and st.session_state.user is None:
                     except Exception as e:
                         st.error(format_friendly_error(e))
 
-# 階段 3：已登入（右上角浮動跟隨登出按鈕，全頁面共用）
+# 階段 3：已登入
 elif st.session_state.user is not None:
     user = st.session_state.user
+    perm_level = user.get("perm_level", "normal")
 
     st.markdown('<div class="floating-logout-anchor"></div>', unsafe_allow_html=True)
     if st.button("🚪 登出", key="floating_logout"):
@@ -412,11 +439,13 @@ elif st.session_state.user is not None:
         st.session_state.teachers_cache = None
         st.session_state.patrol_step = "fill"
         st.session_state.period_initialized = False
+        st.session_state.last_activity_time = None
         st.rerun()
 
-    # 階段 3A：最高權限管理後台
+    # 階段 3A：系統管理後台（高權限 / 最高管理者）
     if page_mode == "🛠️ 系統管理後台":
-        st.success(f"👑 **最高管理者：{user['name']}**（{user['role']}）｜ 系統管理後台")
+        badge = "👑 最高管理者" if perm_level == "super" else "🔑 高權限管理者"
+        st.success(f"{badge}：**{user['name']}**（{user['role']}）｜ 系統管理後台")
 
         if st.button("🔄 重新整理後台資料"):
             st.session_state.teachers_cache = None
@@ -519,19 +548,20 @@ elif st.session_state.user is not None:
                             else:
                                 st.error(ul_res.get("message"))
 
+            # 4. 登入稽核紀錄（僅限「最高管理者」顯示）
+            if admin_data.get("can_view_logs") and perm_level == "super":
+                st.divider()
+                logs = admin_data.get("recent_logs", [])
+                st.markdown("### 4. 最近 20 筆登入稽核紀錄")
+                if logs:
+                    st.dataframe(logs, use_container_width=True)
+                else:
+                    st.info("尚無登入紀錄。")
+
             st.divider()
 
-            logs = admin_data.get("recent_logs", [])
-            st.markdown("### 4. 最近 20 筆登入稽核紀錄")
-            if logs:
-                st.dataframe(logs, use_container_width=True)
-            else:
-                st.info("尚無登入紀錄。")
-
-            st.divider()
-
-            # 5. 發送訊息給導師（已加入快取，複選瞬間反應不再卡頓）
-            st.markdown("### 5. 發送訊息給導師（單選／複選）")
+            msg_section_num = "5" if (admin_data.get("can_view_logs") and perm_level == "super") else "4"
+            st.markdown(f"### {msg_section_num}. 發送訊息給導師（單選／複選）")
             if st.session_state.teachers_cache is None:
                 with st.spinner("首次讀取導師清單..."):
                     try:
@@ -566,7 +596,7 @@ elif st.session_state.user is not None:
                     st.info(f"將寄送給全校共 **{len(selected_classes)}** 位導師。")
 
                 msg_subject = st.text_input("信件主旨", placeholder="例如：【教務處通知】今日巡堂補充說明")
-                msg_body = st.text_area("信件內容（系統會自動加上「○○○ 導師 您好：」稱謂）", height=150)
+                msg_body = st.text_area("信件內容（系統會自動加上「○○○ 導師 您好：」與文末「祝 教安 大甲高中 教務處敬上」）", height=150)
 
                 if st.button("📨 立即發送訊息給導師", type="primary", use_container_width=True):
                     if not selected_classes:
@@ -591,9 +621,8 @@ elif st.session_state.user is not None:
         elif admin_data:
             st.error(admin_data.get("message", "載入失敗"))
 
-    # 階段 3B：一般巡堂作業（分開「填寫」與「送出」兩大步驟）
+    # 階段 3B：一般巡堂作業
     else:
-        # 1. 若剛按下「加入 / 更新」，在元件渲染前清空異常欄位
         if st.session_state.reset_form_after_add:
             st.session_state.form_status = "✅ 正常無狀況"
             st.session_state.form_issues = []
@@ -603,7 +632,6 @@ elif st.session_state.user is not None:
                 st.session_state[f"chk_{issue}"] = False
             st.session_state.reset_form_after_add = False
 
-        # 2. 若剛點選「✏️ 編輯」，在元件渲染前預先載入該班資料
         if st.session_state.pending_edit is not None:
             loc, rec = st.session_state.pending_edit
             try:
@@ -641,12 +669,10 @@ elif st.session_state.user is not None:
 
         auto_save_draft_if_needed()
 
-        # 即時跳動時間歡迎橫幅
         render_live_inline_banner(user["name"], user["role"])
 
-        st.caption(f"☁️ 雲端草稿自動儲存：**{st.session_state.last_save_label}**")
+        st.caption(f"☁️ 雲端草稿自動儲存：**{st.session_state.last_save_label}** ｜ 閒置 10 分鐘將自動登出")
 
-        # 兩大步驟切換按鈕
         nav1, nav2 = st.columns(2)
         with nav1:
             if st.button(
@@ -667,10 +693,8 @@ elif st.session_state.user is not None:
 
         st.divider()
 
-        # 排序後的暫存清單（依年級、班級數值排序）
         sorted_items = sorted(st.session_state.temp_records.items(), key=lambda x: class_sort_key(x[0]))
 
-        # ---------- 頁面 1：巡堂填寫（依作息自動帶入節次＋警訊＋預覽） ----------
         if st.session_state.patrol_step == "fill":
             st.markdown("### 填寫 / 編修班級巡堂狀況")
             current_now = datetime.now(tw_tz)
@@ -742,7 +766,6 @@ elif st.session_state.user is not None:
                         st.toast(f"已暫存 {location}（目前共 {len(st.session_state.temp_records)} 班）", icon="✅")
                     st.rerun()
 
-            # 填寫頁面即時預覽目前填寫狀況（依年級班級排序）
             st.divider()
             st.markdown(f"### 📊 目前填寫狀況預覽（已暫存 {len(sorted_items)} 班）")
             if not sorted_items:
@@ -753,7 +776,6 @@ elif st.session_state.user is not None:
                     st.markdown(f"{badge} **{rec['location']}**（{rec['period']}）｜ {rec['details']}" + (f" ｜ 備註：{rec['note']}" if rec["note"] else ""))
                 st.info("💡 全部巡完後，請點上方「**步驟二：確認並送出**」進行最後確認與發送。")
 
-        # ---------- 頁面 2：確認清單 & 正式送出（依年級班級排序） ----------
         else:
             st.markdown(f"### 本次巡堂暫存清單（共 {len(sorted_items)} 班）")
 
@@ -815,5 +837,5 @@ elif st.session_state.user is not None:
                         except Exception as e:
                             st.error(format_friendly_error(e))
 
-# 頁尾創作者署名
+# 頁尾創作者署名（全站只保留這一個）
 st.markdown('<div class="footer-credit">創作者：余鼎元 丨 AI輔助生成</div>', unsafe_allow_html=True)
