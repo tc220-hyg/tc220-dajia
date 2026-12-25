@@ -7,7 +7,7 @@ import re
 from datetime import datetime, timezone, timedelta
 
 # ===== 請填入您在 Google Apps Script「最新部署」後的網址（必須是 /exec 結尾） =====
-APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzzofAYsZwvezrOjp2LIJ57vDvNW_ddU8FY2gyNjlEE7LbeErQUbE9COPLtwbrDwg8UZg/exec"
+APPS_SCRIPT_URL = "https://script.google.com/macros/s/您的部署ID/exec"
 # ==============================================================================
 
 IDLE_TIMEOUT_SECONDS = 600  # 閒置 10 分鐘自動登出
@@ -178,6 +178,8 @@ with st.sidebar:
             menu_items.append("👩‍🏫 編修導師資料")
         if features.get("add_user"):
             menu_items.append("➕ 新增帳號")
+        if features.get("security_audit") or perm_level == "super":
+            menu_items.append("🔐 資安與稽核管理")
         if perm_level == "super" or features.get("manage_permissions"):
             menu_items.append("🛡️ 權限管理")
 
@@ -455,8 +457,62 @@ elif st.session_state.user is not None:
         st.session_state.last_activity_time = None
         st.rerun()
 
-    # 獨立頁面 0：🛡️ 權限管理（僅限最高管理者）
-    if page_mode == "🛡️ 權限管理":
+    # 獨立頁面：🔐 資安與稽核管理（網管 / 最高管理者）
+    if page_mode == "🔐 資安與稽核管理":
+        st.success(f"{badge}：**{user['name']}**（{user['role']}）｜ 資安與稽核管理")
+
+        if st.button("🔄 重新整理資安與稽核資料"):
+            st.rerun()
+
+        with st.spinner("載入帳號鎖定狀態與登入稽核紀錄..."):
+            try:
+                sec_res = requests.post(APPS_SCRIPT_URL, json={
+                    "action": "admin_get_security_data",
+                    "admin_username": user["username"],
+                    "admin_password": st.session_state.admin_pwd_cache
+                }, timeout=20).json()
+            except Exception as e:
+                st.error(format_friendly_error(e))
+                sec_res = None
+
+        if sec_res and sec_res.get("status") == "success":
+            locked = sec_res.get("locked_users", [])
+            st.markdown("### 1. 帳號錯誤次數與解鎖管理")
+            if not locked:
+                st.info("目前沒有任何被鎖定或登入錯誤紀錄的帳號。")
+            else:
+                for lu in locked:
+                    col_u1, col_u2 = st.columns([4, 1])
+                    with col_u1:
+                        status_txt = f"🔒 鎖定中（剩約 {lu['remain_min']} 分）" if lu["is_locked"] else "⚠️ 有錯誤紀錄"
+                        st.write(f"帳號：**{lu['username']}** ｜ 累計錯誤 {lu['fail_count']} 次 ｜ {status_txt}")
+                    with col_u2:
+                        if st.button("解鎖", key=f"unlock_{lu['username']}"):
+                            ul_res = requests.post(APPS_SCRIPT_URL, json={
+                                "action": "admin_unlock_user",
+                                "admin_username": user["username"],
+                                "admin_password": st.session_state.admin_pwd_cache,
+                                "target_username": lu["username"]
+                            }, timeout=20).json()
+                            if ul_res.get("status") == "success":
+                                st.success(ul_res.get("message"))
+                                st.rerun()
+                            else:
+                                st.error(ul_res.get("message"))
+
+            st.divider()
+
+            logs = sec_res.get("recent_logs", [])
+            st.markdown("### 2. 最近 20 筆登入稽核紀錄")
+            if logs:
+                st.dataframe(logs, use_container_width=True)
+            else:
+                st.info("尚無登入紀錄。")
+        elif sec_res:
+            st.error(sec_res.get("message", "載入失敗"))
+
+    # 獨立頁面：🛡️ 權限管理（僅限最高管理者）
+    elif page_mode == "🛡️ 權限管理":
         st.success(f"{badge}：**{user['name']}**（{user['role']}）｜ 權限層級與開關管理")
 
         tab_perm_toggle, tab_perm_users = st.tabs(["⚙️ 各層級功能開關", "👥 調整帳號權限等級"])
@@ -482,6 +538,7 @@ elif st.session_state.user is not None:
                     h_tpl = st.toggle("開啟「編修導師訊息範本」", value=bool(h_p.get("edit_templates", True)), key="h_tpl")
                     h_tchr = st.toggle("開啟「編修導師資料」", value=bool(h_p.get("edit_teachers", True)), key="h_tchr")
                     h_add = st.toggle("開啟「新增帳號（限向下建立）」", value=bool(h_p.get("add_user", True)), key="h_add")
+                    h_sec = st.toggle("開啟「資安與稽核管理（解鎖／登入紀錄）」", value=bool(h_p.get("security_audit", False)), key="h_sec")
 
                     st.divider()
                     st.markdown("### 第三層：網管")
@@ -490,6 +547,7 @@ elif st.session_state.user is not None:
                     n_tpl = st.toggle("開啟「編修導師訊息範本」", value=bool(n_p.get("edit_templates", False)), key="n_tpl")
                     n_tchr = st.toggle("開啟「編修導師資料」", value=bool(n_p.get("edit_teachers", True)), key="n_tchr")
                     n_add = st.toggle("開啟「新增帳號（限一般）」", value=bool(n_p.get("add_user", False)), key="n_add")
+                    n_sec = st.toggle("開啟「資安與稽核管理（解鎖／登入紀錄）」", value=bool(n_p.get("security_audit", True)), key="n_sec")
 
                     st.divider()
                     st.markdown("### 第三層：教學組組員")
@@ -498,6 +556,7 @@ elif st.session_state.user is not None:
                     s_tpl = st.toggle("開啟「編修導師訊息範本」", value=bool(s_p.get("edit_templates", True)), key="s_tpl")
                     s_tchr = st.toggle("開啟「編修導師資料」", value=bool(s_p.get("edit_teachers", True)), key="s_tchr")
                     s_add = st.toggle("開啟「新增帳號（限一般）」", value=bool(s_p.get("add_user", False)), key="s_add")
+                    s_sec = st.toggle("開啟「資安與稽核管理（解鎖／登入紀錄）」", value=bool(s_p.get("security_audit", False)), key="s_sec")
 
                     if st.form_submit_button("💾 儲存權限開關設定", type="primary", use_container_width=True):
                         save_res = requests.post(APPS_SCRIPT_URL, json={
@@ -509,19 +568,22 @@ elif st.session_state.user is not None:
                                     "admin_panel": h_panel,
                                     "edit_templates": h_tpl,
                                     "edit_teachers": h_tchr,
-                                    "add_user": h_add
+                                    "add_user": h_add,
+                                    "security_audit": h_sec
                                 },
                                 "netadmin": {
                                     "admin_panel": n_panel,
                                     "edit_templates": n_tpl,
                                     "edit_teachers": n_tchr,
-                                    "add_user": n_add
+                                    "add_user": n_add,
+                                    "security_audit": n_sec
                                 },
                                 "staff": {
                                     "admin_panel": s_panel,
                                     "edit_templates": s_tpl,
                                     "edit_teachers": s_tchr,
-                                    "add_user": s_add
+                                    "add_user": s_add,
+                                    "security_audit": s_sec
                                 }
                             }
                         }, timeout=20).json()
@@ -570,7 +632,7 @@ elif st.session_state.user is not None:
             elif u_res:
                 st.error(u_res.get("message"))
 
-    # 獨立頁面 1：新增帳號（嚴格限制只能向下設定）
+    # 獨立頁面：➕ 新增帳號
     elif page_mode == "➕ 新增帳號":
         st.success(f"{badge}：**{user['name']}**（{user['role']}）｜ 新增使用者帳號")
         st.markdown("### 建立新帳號（僅能向下指派權限）")
@@ -614,7 +676,7 @@ elif st.session_state.user is not None:
                         except Exception as e:
                             st.error(f"連線錯誤：{e}")
 
-    # 獨立頁面 2：編修導師訊息範本
+    # 獨立頁面：✉️ 編修導師訊息範本
     elif page_mode == "✉️ 編修導師訊息範本":
         st.success(f"{badge}：**{user['name']}**（{user['role']}）｜ 編修自動寄送給導師的訊息範本")
         with st.spinner("讀取目前信件範本中..."):
@@ -661,7 +723,7 @@ elif st.session_state.user is not None:
         elif tpl_data:
             st.error(tpl_data.get("message", "載入範本失敗"))
 
-    # 獨立頁面 3：編修導師資料（班級、姓名、信箱）
+    # 獨立頁面：👩‍🏫 編修導師資料
     elif page_mode == "👩‍🏫 編修導師資料":
         st.success(f"{badge}：**{user['name']}**（{user['role']}）｜ 編修導師資料（班級、姓名、信箱）")
 
@@ -758,7 +820,7 @@ elif st.session_state.user is not None:
             else:
                 st.info("目前沒有導師資料。")
 
-    # 獨立頁面 4：系統管理後台
+    # 獨立頁面：🛠️ 系統管理後台（精簡為寄信設定、佇列、手動發訊息）
     elif page_mode == "🛠️ 系統管理後台":
         st.success(f"{badge}：**{user['name']}**（{user['role']}）｜ 系統管理後台")
 
@@ -839,43 +901,7 @@ elif st.session_state.user is not None:
 
             st.divider()
 
-            locked = admin_data.get("locked_users", [])
-            st.markdown("### 3. 帳號錯誤次數與解鎖管理")
-            if not locked:
-                st.info("目前沒有任何被鎖定或登入錯誤紀錄的帳號。")
-            else:
-                for lu in locked:
-                    col_u1, col_u2 = st.columns([4, 1])
-                    with col_u1:
-                        status_txt = f"🔒 鎖定中（剩約 {lu['remain_min']} 分）" if lu["is_locked"] else "⚠️ 有錯誤紀錄"
-                        st.write(f"帳號：**{lu['username']}** ｜ 累計錯誤 {lu['fail_count']} 次 ｜ {status_txt}")
-                    with col_u2:
-                        if st.button("解鎖", key=f"unlock_{lu['username']}"):
-                            ul_res = requests.post(APPS_SCRIPT_URL, json={
-                                "action": "admin_unlock_user",
-                                "admin_username": user["username"],
-                                "admin_password": st.session_state.admin_pwd_cache,
-                                "target_username": lu["username"]
-                            }, timeout=20).json()
-                            if ul_res.get("status") == "success":
-                                st.success(ul_res.get("message"))
-                                st.rerun()
-                            else:
-                                st.error(ul_res.get("message"))
-
-            if admin_data.get("can_view_logs") and perm_level == "super":
-                st.divider()
-                logs = admin_data.get("recent_logs", [])
-                st.markdown("### 4. 最近 20 筆登入稽核紀錄")
-                if logs:
-                    st.dataframe(logs, use_container_width=True)
-                else:
-                    st.info("尚無登入紀錄。")
-
-            st.divider()
-
-            msg_section_num = "5" if (admin_data.get("can_view_logs") and perm_level == "super") else "4"
-            st.markdown(f"### {msg_section_num}. 手動發送訊息給導師（單選／複選）")
+            st.markdown("### 3. 手動發送訊息給導師（單選／複選）")
             teachers = load_teachers_list(user)
             if teachers:
                 t_options = {f"{t['class_name']} - {t['name']}": t["class_name"] for t in teachers}
@@ -920,7 +946,7 @@ elif st.session_state.user is not None:
         elif admin_data:
             st.error(admin_data.get("message", "載入失敗"))
 
-    # 獨立頁面 5：一般巡堂作業
+    # 獨立頁面：📝 電子巡堂作業
     else:
         if st.session_state.reset_form_after_add:
             st.session_state.form_status = "✅ 正常無狀況"
