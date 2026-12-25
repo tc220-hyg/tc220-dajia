@@ -172,7 +172,13 @@ with st.sidebar:
         st.markdown(f"### {menu_title}")
         page_mode = st.radio(
             "切換頁面",
-            ["📝 電子巡堂作業", "🛠️ 系統管理後台", "➕ 新增帳號"],
+            [
+                "📝 電子巡堂作業",
+                "🛠️ 系統管理後台",
+                "✉️ 編修導師訊息範本",
+                "👩‍🏫 編修導師資料",
+                "➕ 新增帳號"
+            ],
             label_visibility="collapsed"
         )
 
@@ -313,6 +319,25 @@ def render_live_inline_banner(name, role):
     </script>
     """, height=68)
 
+def load_teachers_list(user):
+    if st.session_state.teachers_cache is None:
+        with st.spinner("讀取導師清單中..."):
+            try:
+                t_res = requests.post(APPS_SCRIPT_URL, json={
+                    "action": "admin_get_teachers",
+                    "admin_username": user["username"],
+                    "admin_password": st.session_state.admin_pwd_cache
+                }, timeout=20).json()
+                if t_res.get("status") == "success":
+                    st.session_state.teachers_cache = t_res.get("teachers", [])
+                else:
+                    st.error(t_res.get("message", "無法讀取導師清單"))
+                    st.session_state.teachers_cache = []
+            except Exception as e:
+                st.error(f"讀取失敗：{e}")
+                st.session_state.teachers_cache = []
+    return st.session_state.teachers_cache or []
+
 # 單行不換行主標題
 st.markdown('<div class="school-title">🏫 臺中市立大甲高級中等學校</div>', unsafe_allow_html=True)
 st.markdown('<div class="school-subtitle">電子巡堂紀錄系統</div>', unsafe_allow_html=True)
@@ -397,6 +422,7 @@ elif st.session_state.started and st.session_state.user is None:
 elif st.session_state.user is not None:
     user = st.session_state.user
     perm_level = user.get("perm_level", "normal")
+    badge = "👑 最高管理者" if perm_level == "super" else "🔑 高權限管理者"
 
     st.markdown('<div class="floating-logout-anchor"></div>', unsafe_allow_html=True)
     if st.button("🚪 登出", key="floating_logout"):
@@ -413,9 +439,8 @@ elif st.session_state.user is not None:
         st.session_state.last_activity_time = None
         st.rerun()
 
-    # 階段 3C：獨立頁面 — 新增帳號
+    # 獨立頁面 1：新增帳號
     if page_mode == "➕ 新增帳號":
-        badge = "👑 最高管理者" if perm_level == "super" else "🔑 高權限管理者"
         st.success(f"{badge}：**{user['name']}**（{user['role']}）｜ 新增使用者帳號")
         st.markdown("### 建立新帳號")
         with st.form("page_add_user_form", clear_on_submit=True):
@@ -451,9 +476,153 @@ elif st.session_state.user is not None:
                         except Exception as e:
                             st.error(f"連線錯誤：{e}")
 
-    # 階段 3A：系統管理後台（高權限 / 最高管理者）
+    # 獨立頁面 2：編修導師訊息範本
+    elif page_mode == "✉️ 編修導師訊息範本":
+        st.success(f"{badge}：**{user['name']}**（{user['role']}）｜ 編修自動寄送給導師的訊息範本")
+        with st.spinner("讀取目前信件範本中..."):
+            try:
+                res = requests.post(APPS_SCRIPT_URL, json={
+                    "action": "admin_get_data",
+                    "admin_username": user["username"],
+                    "admin_password": st.session_state.admin_pwd_cache
+                }, timeout=20)
+                tpl_data = res.json()
+            except Exception as e:
+                st.error(format_friendly_error(e))
+                tpl_data = None
+
+        if tpl_data and tpl_data.get("status") == "success":
+            s = tpl_data["settings"]
+            st.info("可用自動帶入變數：`{greeting}`（導師稱謂）、`{month}`、`{day}`、`{period}`（節次）、`{location}`（班級）、`{time}`（巡堂時間）、`{details}`（狀況）、`{note}`（備註）")
+            with st.form("teacher_tpl_form"):
+                st.markdown("### ⚠️ 異常通知信範本")
+                abnormal_sub = st.text_input("異常通知信 — 主旨範本", value=s.get("abnormal_subject_tpl", ""))
+                abnormal_body = st.text_area("異常通知信 — 內文範本", value=s.get("abnormal_body_tpl", ""), height=240)
+
+                st.divider()
+                st.markdown("### ✅ 正常無狀況感謝信範本")
+                normal_sub = st.text_input("感謝信 — 主旨範本", value=s.get("normal_subject_tpl", ""))
+                normal_body = st.text_area("感謝信 — 內文範本", value=s.get("normal_body_tpl", ""), height=200)
+
+                if st.form_submit_button("💾 儲存訊息範本", type="primary", use_container_width=True):
+                    upd_res = requests.post(APPS_SCRIPT_URL, json={
+                        "action": "admin_update_settings",
+                        "admin_username": user["username"],
+                        "admin_password": st.session_state.admin_pwd_cache,
+                        "settings": {
+                            "abnormal_subject_tpl": abnormal_sub,
+                            "abnormal_body_tpl": abnormal_body,
+                            "normal_subject_tpl": normal_sub,
+                            "normal_body_tpl": normal_body
+                        }
+                    }, timeout=20).json()
+                    if upd_res.get("status") == "success":
+                        st.success(upd_res.get("message"))
+                    else:
+                        st.error(upd_res.get("message"))
+        elif tpl_data:
+            st.error(tpl_data.get("message", "載入範本失敗"))
+
+    # 獨立頁面 3：編修導師資料（班級、姓名、信箱）
+    elif page_mode == "👩‍🏫 編修導師資料":
+        st.success(f"{badge}：**{user['name']}**（{user['role']}）｜ 編修導師資料（班級、姓名、信箱）")
+
+        if st.button("🔄 重新載入導師清單"):
+            st.session_state.teachers_cache = None
+            st.rerun()
+
+        teachers = load_teachers_list(user)
+
+        tab_edit, tab_add, tab_list = st.tabs(["✏️ 修改既有導師", "➕ 新增導師", "📋 檢視全部清單"])
+
+        with tab_edit:
+            if not teachers:
+                st.info("目前尚未有任何導師資料，請先至「➕ 新增導師」建立。")
+            else:
+                t_map = {f"{t['class_name']} - {t['name']} ({t['email']})": t for t in teachers}
+                chosen_label = st.selectbox("請選擇要修改的班級導師", list(t_map.keys()))
+                chosen_t = t_map[chosen_label]
+
+                with st.form("edit_teacher_form"):
+                    edit_cls = st.text_input("班級", value=chosen_t["class_name"])
+                    edit_name = st.text_input("導師姓名", value=chosen_t["name"])
+                    edit_email = st.text_input("導師信箱", value=chosen_t["email"])
+                    col_s, col_d = st.columns(2)
+                    with col_s:
+                        save_btn = st.form_submit_button("💾 儲存修改", type="primary", use_container_width=True)
+                    with col_d:
+                        del_btn = st.form_submit_button("🗑️ 刪除這筆導師", use_container_width=True)
+
+                    if save_btn:
+                        if not edit_cls.strip() or not edit_name.strip() or not edit_email.strip():
+                            st.warning("請完整填寫班級、姓名與信箱！")
+                        else:
+                            with st.spinner("更新中..."):
+                                r = requests.post(APPS_SCRIPT_URL, json={
+                                    "action": "admin_save_teacher",
+                                    "admin_username": user["username"],
+                                    "admin_password": st.session_state.admin_pwd_cache,
+                                    "original_class": chosen_t["class_name"],
+                                    "class_name": edit_cls.strip(),
+                                    "name": edit_name.strip(),
+                                    "email": edit_email.strip()
+                                }, timeout=20).json()
+                                if r.get("status") == "success":
+                                    st.success(r.get("message"))
+                                    st.session_state.teachers_cache = None
+                                    st.rerun()
+                                else:
+                                    st.error(r.get("message"))
+
+                    if del_btn:
+                        with st.spinner("刪除中..."):
+                            r = requests.post(APPS_SCRIPT_URL, json={
+                                "action": "admin_delete_teacher",
+                                "admin_username": user["username"],
+                                "admin_password": st.session_state.admin_pwd_cache,
+                                "class_name": chosen_t["class_name"]
+                            }, timeout=20).json()
+                            if r.get("status") == "success":
+                                st.success(r.get("message"))
+                                st.session_state.teachers_cache = None
+                                st.rerun()
+                            else:
+                                st.error(r.get("message"))
+
+        with tab_add:
+            with st.form("add_teacher_form", clear_on_submit=True):
+                add_cls = st.text_input("班級", placeholder="例如：1年1班")
+                add_name = st.text_input("導師姓名", placeholder="例如：陳大明")
+                add_email = st.text_input("導師信箱", placeholder="例如：teacher@djsh.tc.edu.tw")
+                if st.form_submit_button("➕ 新增導師資料", type="primary", use_container_width=True):
+                    if not add_cls.strip() or not add_name.strip() or not add_email.strip():
+                        st.warning("請完整填寫班級、姓名與信箱！")
+                    else:
+                        with st.spinner("新增中..."):
+                            r = requests.post(APPS_SCRIPT_URL, json={
+                                "action": "admin_save_teacher",
+                                "admin_username": user["username"],
+                                "admin_password": st.session_state.admin_pwd_cache,
+                                "original_class": "",
+                                "class_name": add_cls.strip(),
+                                "name": add_name.strip(),
+                                "email": add_email.strip()
+                            }, timeout=20).json()
+                            if r.get("status") == "success":
+                                st.success(r.get("message"))
+                                st.session_state.teachers_cache = None
+                                st.rerun()
+                            else:
+                                st.error(r.get("message"))
+
+        with tab_list:
+            if teachers:
+                st.dataframe(teachers, use_container_width=True)
+            else:
+                st.info("目前沒有導師資料。")
+
+    # 獨立頁面 4：系統管理後台（高權限 / 最高管理者）
     elif page_mode == "🛠️ 系統管理後台":
-        badge = "👑 最高管理者" if perm_level == "super" else "🔑 高權限管理者"
         st.success(f"{badge}：**{user['name']}**（{user['role']}）｜ 系統管理後台")
 
         if st.button("🔄 重新整理後台資料"):
@@ -475,7 +644,7 @@ elif st.session_state.user is not None:
         if admin_data and admin_data.get("status") == "success":
             s = admin_data["settings"]
 
-            st.markdown("### 1. 寄信設定與導師訊息範本編修")
+            st.markdown("### 1. 寄信與通知核心設定")
             with st.form("admin_settings_form"):
                 random_delay = st.toggle("啟用導師信件隨機延遲寄送（關閉則立即寄出）", value=s.get("random_delay_enabled", True))
                 col_d1, col_d2 = st.columns(2)
@@ -487,14 +656,7 @@ elif st.session_state.user is not None:
                 send_thanks = st.toggle("正常無狀況班級也寄送「巡堂感謝信」給導師", value=s.get("send_normal_thanks", True))
                 leader_mail = st.text_input("教學組長收件信箱", value=s.get("leader_email", ""))
 
-                st.markdown("#### ✉️ 編修自動寄送給導師的訊息範本")
-                st.caption("可用自動帶入變數：`{greeting}`(導師稱謂)、`{month}`、`{day}`、`{period}`(節次)、`{location}`(班級)、`{time}`(巡堂時間)、`{details}`(狀況)、`{note}`(備註)")
-                abnormal_sub = st.text_input("異常通知信 — 主旨範本", value=s.get("abnormal_subject_tpl", ""))
-                abnormal_body = st.text_area("異常通知信 — 內文範本", value=s.get("abnormal_body_tpl", ""), height=220)
-                normal_sub = st.text_input("感謝信 — 主旨範本", value=s.get("normal_subject_tpl", ""))
-                normal_body = st.text_area("感謝信 — 內文範本", value=s.get("normal_body_tpl", ""), height=180)
-
-                if st.form_submit_button("💾 儲存並套用設定與範本", type="primary", use_container_width=True):
+                if st.form_submit_button("💾 儲存並套用設定", type="primary", use_container_width=True):
                     if min_min > max_min:
                         st.warning("最小分鐘數不可大於最大分鐘數！")
                     else:
@@ -507,11 +669,7 @@ elif st.session_state.user is not None:
                                 "delay_min_minutes": min_min,
                                 "delay_max_minutes": max_min,
                                 "send_normal_thanks": send_thanks,
-                                "leader_email": leader_mail,
-                                "abnormal_subject_tpl": abnormal_sub,
-                                "abnormal_body_tpl": abnormal_body,
-                                "normal_subject_tpl": normal_sub,
-                                "normal_body_tpl": normal_body
+                                "leader_email": leader_mail
                             }
                         }, timeout=20).json()
                         if upd_res.get("status") == "success":
@@ -581,22 +739,7 @@ elif st.session_state.user is not None:
 
             msg_section_num = "5" if (admin_data.get("can_view_logs") and perm_level == "super") else "4"
             st.markdown(f"### {msg_section_num}. 手動發送訊息給導師（單選／複選）")
-            if st.session_state.teachers_cache is None:
-                with st.spinner("首次讀取導師清單..."):
-                    try:
-                        t_res = requests.post(APPS_SCRIPT_URL, json={
-                            "action": "admin_get_teachers",
-                            "admin_username": user["username"],
-                            "admin_password": st.session_state.admin_pwd_cache
-                        }, timeout=20).json()
-                        if t_res.get("status") == "success":
-                            st.session_state.teachers_cache = t_res.get("teachers", [])
-                        else:
-                            st.error(t_res.get("message", "無法讀取導師清單"))
-                    except Exception as e:
-                        st.error(f"讀取失敗：{e}")
-
-            teachers = st.session_state.teachers_cache or []
+            teachers = load_teachers_list(user)
             if teachers:
                 t_options = {f"{t['class_name']} - {t['name']}": t["class_name"] for t in teachers}
 
@@ -640,7 +783,7 @@ elif st.session_state.user is not None:
         elif admin_data:
             st.error(admin_data.get("message", "載入失敗"))
 
-    # 階段 3B：一般巡堂作業
+    # 獨立頁面 5：一般巡堂作業
     else:
         if st.session_state.reset_form_after_add:
             st.session_state.form_status = "✅ 正常無狀況"
@@ -799,7 +942,6 @@ elif st.session_state.user is not None:
                 st.info("💡 全部巡完後，請點上方「**步驟二：確認並送出**」進行最後確認與發送。")
 
         else:
-            # 送出完成後：隱藏送出按鈕，只顯示結果與檔案連結，避免重複寄送
             if st.session_state.submit_done and st.session_state.last_submit_result:
                 result = st.session_state.last_submit_result
                 st.success(result.get("message", "全部送出成功！感謝您辛苦巡堂！"))
