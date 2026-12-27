@@ -14,8 +14,6 @@ APPS_SCRIPT_URL = st.secrets["APPS_SCRIPT_URL"]
 API_SECRET = st.secrets["API_SECRET"]
 # ==================================================================
 
-IDLE_TIMEOUT_SECONDS = 600  # 閒置 10 分鐘自動登出
-
 st.set_page_config(page_title="大甲高中電子巡堂系統", page_icon="🏫", layout="wide")
 
 def api_post(payload, timeout=20):
@@ -150,6 +148,7 @@ defaults = {
     "last_save_label": "尚未儲存",
     "last_activity_time": None,
     "idle_logged_out": False,
+    "idle_timeout_minutes": 10,
     "form_period": get_default_period(now),
     "form_loc_type": "🏫 班級",
     "form_grade": 1,
@@ -188,10 +187,11 @@ def auto_save_draft_if_needed(force=False):
         except Exception:
             pass
 
-# ===== 閒置 10 分鐘自動登出檢查 =====
+# ===== 動態閒置自動登出檢查 =====
 if st.session_state.user is not None:
     now_ts = time.time()
-    if st.session_state.last_activity_time is not None and (now_ts - st.session_state.last_activity_time > IDLE_TIMEOUT_SECONDS):
+    idle_limit_sec = int(st.session_state.get("idle_timeout_minutes", 10)) * 60
+    if st.session_state.last_activity_time is not None and (now_ts - st.session_state.last_activity_time > idle_limit_sec):
         auto_save_draft_if_needed(force=True)
         st.session_state.user = None
         st.session_state.admin_pwd_cache = ""
@@ -220,6 +220,7 @@ with st.sidebar:
         menu_items = ["📝 電子巡堂作業"]
         if features.get("admin_panel"):
             menu_items.append("🛠️ 系統管理後台")
+            menu_items.append("💬 LINE 設定與提醒紀錄")
         if perm_level == "super" or features.get("edit_templates"):
             menu_items.append("✉️ 編修導師訊息文字")
         if features.get("edit_teachers"):
@@ -426,7 +427,7 @@ st.markdown('<div class="school-subtitle">電子巡堂紀錄系統</div>', unsaf
 # 階段 1：首頁
 if not st.session_state.started and st.session_state.user is None:
     if st.session_state.idle_logged_out:
-        st.warning("⏰ 您已閒置超過 10 分鐘，系統已自動儲存草稿並安全登出。")
+        st.warning(f"⏰ 您已閒置超過 {st.session_state.idle_timeout_minutes} 分鐘，系統已自動儲存草稿並安全登出。")
         st.session_state.idle_logged_out = False
 
     render_live_hero_clock()
@@ -479,6 +480,7 @@ elif st.session_state.started and st.session_state.user is None:
                             data = res.json()
                             if data.get("status") == "success":
                                 st.session_state.user = data["user"]
+                                st.session_state.idle_timeout_minutes = int(data.get("idle_timeout_minutes", 10))
                                 st.session_state.last_activity_time = time.time()
                                 if data["user"].get("is_admin") or data["user"].get("perm_level") != "normal":
                                     st.session_state.admin_pwd_cache = password
@@ -542,8 +544,136 @@ elif st.session_state.user is not None:
         st.session_state.last_activity_time = None
         st.rerun()
 
+    # 💬 LINE 設定與提醒紀錄
+    if page_mode == "💬 LINE 設定與提醒紀錄":
+        st.success(f"{badge}：**{user['name']}**（{user['role']}）｜ LINE 設定與提醒紀錄")
+        if st.button("🔄 重新整理 LINE 資料"):
+            st.rerun()
+
+        with st.spinner("讀取 LINE 提醒設定與主管名單中..."):
+            try:
+                res = api_post({
+                    "action": "admin_get_line_panel",
+                    "admin_username": user["username"],
+                    "admin_password": st.session_state.admin_pwd_cache
+                }, timeout=20).json()
+            except Exception as e:
+                st.error(format_friendly_error(e))
+                res = None
+
+        if res and res.get("status") == "success":
+            ls = res.get("line_settings", {})
+            managers = res.get("managers", [])
+            captured = res.get("captured_users", [])
+            logs = res.get("logs", [])
+
+            tab_rule, tab_mgr, tab_push, tab_log = st.tabs(["⏰ 提醒時間與規則", "👥 多位主管名單", "📢 手動立即推播", "📜 提醒發送紀錄"])
+
+            with tab_rule:
+                with st.form("line_settings_form"):
+                    en = st.toggle("啟用自動 LINE 巡堂提醒（總開關）", value=bool(ls.get("line_alert_enabled", True)))
+                    c1, c2 = st.columns(2)
+                    with c1:
+                        m_time = st.text_input("上午檢查時間（24小時制 HH:MM）", value=ls.get("line_morning_check_time", "11:30"), help="若此時間前『上午』尚無任何巡堂紀錄，即發送提醒")
+                    with c2:
+                        a_time = st.text_input("下午檢查時間（24小時制 HH:MM）", value=ls.get("line_afternoon_check_time", "16:30"), help="若此時間前『下午』尚無任何巡堂紀錄，即發送提醒")
+                    holidays = st.text_area("排除假日／停課日期（用逗號或換行分隔，格式 YYYY-MM-DD）", value=ls.get("line_skip_holidays", ""), placeholder="例如：2026-01-01, 2026-02-28")
+                    m_msg = st.text_area("上午未巡堂提醒訊息", value=ls.get("line_morning_msg", ""))
+                    a_msg = st.text_area("下午未巡堂提醒訊息", value=ls.get("line_afternoon_msg", ""))
+                    if st.form_submit_button("💾 儲存提醒設定", type="primary", use_container_width=True):
+                        save_res = api_post({
+                            "action": "admin_save_line_settings",
+                            "admin_username": user["username"],
+                            "admin_password": st.session_state.admin_pwd_cache,
+                            "line_settings": {
+                                "line_alert_enabled": en,
+                                "line_morning_check_time": m_time,
+                                "line_afternoon_check_time": a_time,
+                                "line_skip_holidays": holidays,
+                                "line_morning_msg": m_msg,
+                                "line_afternoon_msg": a_msg
+                            }
+                        }, timeout=20).json()
+                        if save_res.get("status") == "success":
+                            st.success(save_res.get("message"))
+                        else:
+                            st.error(save_res.get("message"))
+
+            with tab_mgr:
+                st.subheader("目前已綁定主管")
+                if managers:
+                    for m in managers:
+                        with st.expander(f"{'🟢' if m['enabled'] else '⚪'} {m['name']}（{m['role'] or '主管'}）— {m['user_id'][:10]}..."):
+                            st.write(f"**User ID：** `{m['user_id']}`")
+                            st.write(f"**接收提醒：** {'開啟' if m['enabled'] else '暫停'}")
+                            st.write(f"**備註：** {m['note'] or '無'}")
+                            if st.button(f"🗑️ 移除 {m['name']}", key=f"del_lm_{m['user_id']}"):
+                                dr = api_post({
+                                    "action": "admin_delete_line_manager",
+                                    "admin_username": user["username"],
+                                    "admin_password": st.session_state.admin_pwd_cache,
+                                    "user_id": m["user_id"]
+                                }, timeout=20).json()
+                                st.success(dr.get("message")) if dr.get("status") == "success" else st.error(dr.get("message"))
+                                st.rerun()
+                else:
+                    st.info("目前尚未綁定任何主管，請在下方新增。")
+
+                st.divider()
+                st.subheader("➕ 新增 / 更新主管綁定")
+                if captured:
+                    st.caption("💡 從官方帳號 Webhook 最近抓到的 User ID（可直接複製貼入下方）：")
+                    st.dataframe(captured, use_container_width=True)
+
+                with st.form("add_line_manager_form"):
+                    mc1, mc2 = st.columns(2)
+                    with mc1:
+                        m_name = st.text_input("主管姓名", placeholder="例如：王大明")
+                        m_role = st.text_input("職稱", placeholder="例如：教務主任 / 學務主任")
+                    with mc2:
+                        m_uid = st.text_input("LINE User ID（U開頭33碼）")
+                        m_en = st.checkbox("開啟自動巡堂提醒", value=True)
+                    m_note = st.text_input("備註（選填）", placeholder="例如：負責週一、週三上午")
+                    if st.form_submit_button("💾 儲存主管綁定", type="primary", use_container_width=True):
+                        sr = api_post({
+                            "action": "admin_save_line_manager",
+                            "admin_username": user["username"],
+                            "admin_password": st.session_state.admin_pwd_cache,
+                            "manager": {"name": m_name, "role": m_role, "user_id": m_uid, "enabled": m_en, "note": m_note}
+                        }, timeout=20).json()
+                        if sr.get("status") == "success":
+                            st.success(sr.get("message"))
+                            st.rerun()
+                        else:
+                            st.error(sr.get("message"))
+
+            with tab_push:
+                if not managers:
+                    st.warning("請先到「👥 多位主管名單」新增主管後再進行推播。")
+                else:
+                    opts = {f"{m['name']} ({m['role'] or '主管'})": m["user_id"] for m in managers}
+                    selected_labels = st.multiselect("選擇接收主管", list(opts.keys()), default=list(opts.keys()))
+                    push_msg = st.text_area("訊息內容", value="🔔 【電子巡堂系統測試】您的 LINE 提醒已成功連線！")
+                    if st.button("🚀 立即發送推播", type="primary", use_container_width=True):
+                        pr = api_post({
+                            "action": "admin_send_line_now",
+                            "admin_username": user["username"],
+                            "admin_password": st.session_state.admin_pwd_cache,
+                            "target_ids": [opts[k] for k in selected_labels],
+                            "message_text": push_msg
+                        }, timeout=30).json()
+                        st.success(pr.get("message")) if pr.get("status") == "success" else st.error(pr.get("message"))
+
+            with tab_log:
+                if logs:
+                    st.dataframe(logs, use_container_width=True)
+                else:
+                    st.info("目前尚無任何 LINE 提醒發送紀錄。")
+        elif res:
+            st.error(res.get("message", "讀取 LINE 管理資料失敗"))
+
     # 🔐 資安與稽核管理
-    if page_mode == "🔐 資安與稽核管理":
+    elif page_mode == "🔐 資安與稽核管理":
         st.success(f"{badge}：**{user['name']}**（{user['role']}）｜ 資安與稽核管理")
         if st.button("🔄 重新整理資安與稽核資料"):
             st.rerun()
@@ -615,7 +745,7 @@ elif st.session_state.user is not None:
                 with st.form("role_perm_matrix_form"):
                     st.markdown("### 第二層：高權限")
                     h_p = perms.get("high", {})
-                    h_panel = st.toggle("開啟「系統管理後台」", value=bool(h_p.get("admin_panel", True)), key="h_panel")
+                    h_panel = st.toggle("開啟「系統管理後台 / LINE 設定」", value=bool(h_p.get("admin_panel", True)), key="h_panel")
                     h_tpl = st.toggle("開啟「編修導師訊息文字」", value=bool(h_p.get("edit_templates", False)), key="h_tpl")
                     h_tchr = st.toggle("開啟「編修導師資料」", value=bool(h_p.get("edit_teachers", True)), key="h_tchr")
                     h_add = st.toggle("開啟「新增帳號（限向下建立）」", value=bool(h_p.get("add_user", True)), key="h_add")
@@ -624,7 +754,7 @@ elif st.session_state.user is not None:
                     st.divider()
                     st.markdown("### 第三層：網管")
                     n_p = perms.get("netadmin", {})
-                    n_panel = st.toggle("開啟「系統管理後台」", value=bool(n_p.get("admin_panel", True)), key="n_panel")
+                    n_panel = st.toggle("開啟「系統管理後台 / LINE 設定」", value=bool(n_p.get("admin_panel", True)), key="n_panel")
                     n_tpl = st.toggle("開啟「編修導師訊息文字」", value=bool(n_p.get("edit_templates", False)), key="n_tpl")
                     n_tchr = st.toggle("開啟「編修導師資料」", value=bool(n_p.get("edit_teachers", True)), key="n_tchr")
                     n_add = st.toggle("開啟「新增帳號（限一般）」", value=bool(n_p.get("add_user", False)), key="n_add")
@@ -633,7 +763,7 @@ elif st.session_state.user is not None:
                     st.divider()
                     st.markdown("### 第三層：教學組組員")
                     s_p = perms.get("staff", {})
-                    s_panel = st.toggle("開啟「系統管理後台」", value=bool(s_p.get("admin_panel", False)), key="s_panel")
+                    s_panel = st.toggle("開啟「系統管理後台 / LINE 設定」", value=bool(s_p.get("admin_panel", False)), key="s_panel")
                     s_tpl = st.toggle("開啟「編修導師訊息文字」", value=bool(s_p.get("edit_templates", False)), key="s_tpl")
                     s_tchr = st.toggle("開啟「編修導師資料」", value=bool(s_p.get("edit_teachers", True)), key="s_tchr")
                     s_add = st.toggle("開啟「新增帳號（限一般）」", value=bool(s_p.get("add_user", False)), key="s_add")
@@ -747,7 +877,7 @@ elif st.session_state.user is not None:
                         except Exception as e:
                             st.error(f"連線錯誤：{e}")
 
-    # ✉️ 編修導師訊息文字（純文字版）
+    # ✉️ 編修導師訊息文字
     elif page_mode == "✉️ 編修導師訊息文字":
         st.success(f"{badge}：**{user['name']}**（{user['role']}）｜ 編修導師訊息文字（純文字，免改程式碼）")
         with st.spinner("讀取目前信件文字設定中..."):
@@ -930,6 +1060,7 @@ elif st.session_state.user is not None:
                     max_min = st.number_input("延遲最大分鐘數", min_value=0, max_value=180, value=int(s.get("delay_max_minutes", 30)))
 
                 send_thanks = st.toggle("正常無狀況班級也寄送「巡堂感謝信」給導師", value=s.get("send_normal_thanks", True))
+                idle_min = st.number_input("閒置自動登出時間（分鐘）", min_value=1, max_value=120, value=int(s.get("idle_timeout_minutes", 10)))
                 leader_mail = st.text_input("教學組長收件信箱", value=s.get("leader_email", ""))
 
                 if st.form_submit_button("💾 儲存並套用設定", type="primary", use_container_width=True):
@@ -945,10 +1076,12 @@ elif st.session_state.user is not None:
                                 "delay_min_minutes": min_min,
                                 "delay_max_minutes": max_min,
                                 "send_normal_thanks": send_thanks,
+                                "idle_timeout_minutes": idle_min,
                                 "leader_email": leader_mail
                             }
                         }, timeout=20).json()
                         if upd_res.get("status") == "success":
+                            st.session_state.idle_timeout_minutes = idle_min
                             st.success(upd_res.get("message"))
                             st.rerun()
                         else:
@@ -1072,7 +1205,7 @@ elif st.session_state.user is not None:
 
         render_live_inline_banner(user["name"], user["role"])
 
-        st.caption(f"☁️ 雲端草稿自動儲存：**{st.session_state.last_save_label}** ｜ 閒置 10 分鐘將自動登出")
+        st.caption(f"☁️ 雲端草稿自動儲存：**{st.session_state.last_save_label}** ｜ 閒置 {st.session_state.idle_timeout_minutes} 分鐘將自動登出")
 
         nav1, nav2 = st.columns(2)
         with nav1:
@@ -1124,16 +1257,14 @@ elif st.session_state.user is not None:
                     class_num = st.selectbox("班級", list(range(1, 15)), format_func=lambda x: f"{x} 班", key="form_class")
                 location = f"{grade}年{class_num}班"
             else:
-                area_input = st.text_input("教學區名稱", placeholder="例如：教學區、中興樓二樓走廊、專科教室區", key="form_area")
-                location = area_input.strip()
+                area_input = st.text_input("教學區名稱（選填，留空則自動帶入「教學區」）", placeholder="例如：工科大樓、實習大樓、操場", key="form_area")
+                location = area_input.strip() if area_input.strip() else "教學區"
 
             if location:
                 if location in st.session_state.temp_records:
                     st.warning(f"目前選擇：**{location}**（已在暫存清單中，儲存將更新同一列）")
                 else:
                     st.info(f"目前選擇：**{location}**")
-            else:
-                st.info("請先輸入「教學區名稱」")
 
             status_choice = st.radio("巡堂狀況", ["✅ 正常無狀況", "⚠️ 有異常狀況"], horizontal=True, key="form_status")
 
@@ -1178,9 +1309,7 @@ elif st.session_state.user is not None:
 
             st.markdown("")
             if st.button("➕ 加入 / 更新至暫存紀錄", use_container_width=True, type="primary"):
-                if not location:
-                    st.warning("請輸入教學區名稱！")
-                elif is_abnormal and not issues_selected:
+                if is_abnormal and not issues_selected:
                     st.warning("選擇「有異常狀況」時，請至少勾選或填寫一項狀況！")
                 else:
                     is_update = location in st.session_state.temp_records
@@ -1216,8 +1345,6 @@ elif st.session_state.user is not None:
             if st.session_state.submit_done and st.session_state.last_submit_result:
                 result = st.session_state.last_submit_result
                 st.success(result.get("message", "全部送出成功！感謝您辛苦巡堂！"))
-                if result.get("folder_url"):
-                    st.markdown(f"### 📁 [點此開啟本次雲端歸檔資料夾]({result['folder_url']})")
                 if result.get("pdf_url"):
                     st.markdown(f"### 🖨️ [點此開啟並直接列印彙整巡堂紀錄表 (PDF)]({result['pdf_url']})")
                 if result.get("word_url"):
