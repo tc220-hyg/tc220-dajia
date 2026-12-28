@@ -133,7 +133,9 @@ with st.sidebar:
         features = st.session_state.user.get("features", {})
         menu_items = ["📝 電子巡堂作業"]
         if features.get("admin_panel"): menu_items.append("🛠️ 系統管理後台")
-        if features.get("line_panel") or perm_level == "super": menu_items.append("💬 LINE 設定與提醒紀錄")
+        if features.get("line_panel") or perm_level == "super":
+            menu_items.append("👔 主管 LINE 提醒管理")
+            menu_items.append("👨‍🏫 導師 LINE 通知與推播")
         if perm_level == "super" or features.get("edit_templates"): menu_items.append("✉️ 編修導師訊息文字")
         if features.get("edit_teachers"): menu_items.append("👩‍🏫 編修導師資料")
         if features.get("add_user"): menu_items.append("➕ 新增帳號")
@@ -245,10 +247,10 @@ elif st.session_state.user is not None:
         auto_save_draft_if_needed(force=True)
         st.session_state.user = None; st.session_state.admin_pwd_cache = ""; st.session_state.started = False; st.rerun()
 
-    # ==================== 💬 LINE 設定與提醒紀錄 ====================
-    if page_mode == "💬 LINE 設定與提醒紀錄":
-        st.success(f"{badge}：**{user['name']}**（{user['role']}）｜ LINE 設定與提醒紀錄")
-        if st.button("🔄 重新整理 LINE 資料"): st.rerun()
+    # ==================== 👔 主管 LINE 提醒管理 ====================
+    if page_mode == "👔 主管 LINE 提醒管理":
+        st.success(f"{badge}：**{user['name']}**（{user['role']}）｜ 主管 LINE 提醒管理")
+        if st.button("🔄 重新整理主管 LINE 資料"): st.rerun()
 
         try:
             res = api_post({"action": "admin_get_line_panel", "admin_username": user["username"], "admin_password": st.session_state.admin_pwd_cache}, timeout=20).json()
@@ -257,15 +259,12 @@ elif st.session_state.user is not None:
 
         if res and res.get("status") == "success":
             ls = res.get("line_settings", {})
-            tls = res.get("teacher_line_settings", {})
-            pending_t_lines = res.get("pending_teacher_lines", [])
             managers = res.get("managers", [])
             schedule = res.get("schedule", {})
             captured = res.get("captured_users", [])
-            logs = res.get("logs", [])
 
-            tab_rule, tab_sched, tab_mgr, tab_teacher_line, tab_push, tab_log = st.tabs([
-                "⏰ 主管提醒時間與假日", "📅 週一～週五主管班表", "👥 主管名單", "👨‍🏫 導師 LINE 通知與延遲", "📢 手動立即推播", "📜 發送紀錄"
+            tab_rule, tab_sched, tab_mgr = st.tabs([
+                "⏰ 主管提醒時間與假日", "📅 週一～週五主管班表", "👥 主管名單"
             ])
 
             with tab_rule:
@@ -328,7 +327,26 @@ elif st.session_state.user is not None:
                         if sr.get("status") == "success": st.success("已儲存"); st.rerun()
                         else: st.error(sr.get("message"))
 
-            # 【新增】導師 LINE 通知獨立設定與延遲佇列
+    # ==================== 👨‍🏫 導師 LINE 通知與推播 ====================
+    elif page_mode == "👨‍🏫 導師 LINE 通知與推播":
+        st.success(f"{badge}：**{user['name']}**（{user['role']}）｜ 導師 LINE 通知與推播")
+        if st.button("🔄 重新整理導師 LINE 資料"): st.rerun()
+
+        try:
+            res = api_post({"action": "admin_get_line_panel", "admin_username": user["username"], "admin_password": st.session_state.admin_pwd_cache}, timeout=20).json()
+        except Exception as e:
+            st.error(format_friendly_error(e)); res = None
+
+        if res and res.get("status") == "success":
+            tls = res.get("teacher_line_settings", {})
+            pending_t_lines = res.get("pending_teacher_lines", [])
+            managers = res.get("managers", [])
+            logs = res.get("logs", [])
+
+            tab_teacher_line, tab_push, tab_log = st.tabs([
+                "👨‍🏫 導師 LINE 通知與延遲", "📢 手動立即推播", "📜 發送紀錄"
+            ])
+
             with tab_teacher_line:
                 st.markdown("### 導師巡堂通知（LINE 獨立於主管提醒）")
                 with st.form("teacher_line_settings_form"):
@@ -364,16 +382,26 @@ elif st.session_state.user is not None:
                         else: st.error(fl_res.get("message"))
 
             with tab_push:
-                if not managers:
-                    st.warning("請先新增主管。")
+                teachers = load_teachers_list(user)
+                opts = {}
+                for t in teachers:
+                    if t.get("line_user_id"):
+                        opts[f"[導師] {t['class_name']} {t['name']}"] = t["line_user_id"]
+                for m in managers:
+                    opts[f"[主管] {m['name']} ({m['role'] or '主管'})"] = m["user_id"]
+
+                if not opts:
+                    st.warning("目前沒有任何已綁定 LINE User ID 的導師或主管。")
                 else:
-                    opts = {f"{m['name']} ({m['role'] or '主管'})": m["user_id"] for m in managers}
-                    selected_labels = st.multiselect("選擇接收主管", list(opts.keys()), default=list(opts.keys()))
-                    push_msg = st.text_area("訊息內容", value="🔔 【電子巡堂系統測試】您的 LINE 提醒已成功連線！")
+                    selected_labels = st.multiselect("選擇接收對象（導師 / 主管）", list(opts.keys()))
+                    push_msg = st.text_area("訊息內容", value="🔔 【電子巡堂系統測試】您的 LINE 通知已成功連線！")
                     if st.button("🚀 立即發送推播", type="primary", use_container_width=True):
-                        pr = api_post({"action": "admin_send_line_now", "admin_username": user["username"], "admin_password": st.session_state.admin_pwd_cache, "target_ids": [opts[k] for k in selected_labels], "message_text": push_msg}, timeout=30).json()
-                        if pr.get("status") == "success": st.success(pr.get("message"))
-                        else: st.error(pr.get("message"))
+                        if not selected_labels:
+                            st.warning("請至少選擇一位接收對象！")
+                        else:
+                            pr = api_post({"action": "admin_send_line_now", "admin_username": user["username"], "admin_password": st.session_state.admin_pwd_cache, "target_ids": [opts[k] for k in selected_labels], "message_text": push_msg}, timeout=30).json()
+                            if pr.get("status") == "success": st.success(pr.get("message"))
+                            else: st.error(pr.get("message"))
 
             with tab_log:
                 if logs: st.dataframe(logs, use_container_width=True)
@@ -414,7 +442,7 @@ elif st.session_state.user is not None:
                         st.markdown(f"### {title}")
                         return {
                             "admin_panel": st.toggle("系統管理後台", value=bool(d.get("admin_panel", False)), key=f"{key_prefix}_ap"),
-                            "line_panel": st.toggle("LINE 設定與提醒紀錄", value=bool(d.get("line_panel", False)), key=f"{key_prefix}_lp"),
+                            "line_panel": st.toggle("主管／導師 LINE 管理", value=bool(d.get("line_panel", False)), key=f"{key_prefix}_lp"),
                             "edit_templates": st.toggle("編修導師訊息文字", value=bool(d.get("edit_templates", False)), key=f"{key_prefix}_et"),
                             "edit_teachers": st.toggle("編修導師資料", value=bool(d.get("edit_teachers", False)), key=f"{key_prefix}_tr"),
                             "add_user": st.toggle("新增帳號", value=bool(d.get("add_user", False)), key=f"{key_prefix}_au"),
